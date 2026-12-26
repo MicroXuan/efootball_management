@@ -242,6 +242,7 @@ export const WechatObservedMembersBatchSchema = z.strictObject({
 });
 export const WechatIdentityUserQuerySchema = z.strictObject({ publicUserNo: z.string().regex(/^\d{6}$/) });
 export const AdminWechatMembersQuerySchema = z.object({
+  leagueId: ResourceIdSchema.optional(),
   wechatGroupId: WechatStableIdSchema.optional(),
   cursor: ResourceIdSchema.optional(),
   limit: z.coerce.number().int().min(1).max(100).default(30)
@@ -264,15 +265,38 @@ export const AdminWechatIdentityViewSchema = z.object({
   status: z.enum(['ACTIVE', 'DISABLED']), userId: ResourceIdSchema,
   publicUserNo: z.string().nullable(), userName: z.string(), boundAt: TimestampSchema
 });
+export const WechatTeamCandidateSchema = z.object({
+  teamId: ResourceIdSchema, userId: ResourceIdSchema, publicUserNo: z.string().nullable(),
+  userName: z.string(), teamName: z.string(), ownerAlias: z.string(), leagueName: z.string(),
+  reasons: z.array(z.string()).min(1)
+});
+export type WechatTeamCandidate = z.infer<typeof WechatTeamCandidateSchema>;
 export const AdminWechatMemberSchema = z.object({
   id: ResourceIdSchema, deviceId: ResourceIdSchema, wechatGroupId: WechatStableIdSchema,
   groupName: z.string(), wechatContactId: WechatStableIdSchema, displayName: z.string().nullable(),
-  lastObservedAt: TimestampSchema, binding: AdminWechatIdentityViewSchema.nullable()
+  lastObservedAt: TimestampSchema, binding: AdminWechatIdentityViewSchema.nullable(),
+  suggestions: z.array(WechatTeamCandidateSchema).optional()
 });
 export const AdminWechatMembersResponseSchema = z.object({
   items: z.array(AdminWechatMemberSchema), nextCursor: ResourceIdSchema.nullable()
 });
 export const AdminWechatIdentityMutationResultSchema = z.object({ binding: AdminWechatIdentityViewSchema });
+export const AdminWechatBatchSchema = z.strictObject({
+  idempotencyKey: ResourceIdSchema,
+  items: z.array(z.strictObject({
+    observedMemberId: ResourceIdSchema, teamId: ResourceIdSchema, userId: ResourceIdSchema,
+    expectedDisplayName: z.string().max(128)
+  })).min(1).max(30)
+});
+export type AdminWechatBatch = z.infer<typeof AdminWechatBatchSchema>;
+export const AdminWechatBatchResultSchema = z.object({ count: z.number().int().positive() });
+export const WechatTeamStatusSchema = z.object({
+  canManage: z.boolean(),
+  devices: z.array(z.object({
+    id: ResourceIdSchema, name: z.string(), groups: z.array(z.string()), boundUserIds: z.array(ResourceIdSchema)
+  }))
+});
+export type WechatTeamStatus = z.infer<typeof WechatTeamStatusSchema>;
 export type WechatObservedMembersBatch = z.infer<typeof WechatObservedMembersBatchSchema>;
 export type AdminWechatIdentityMutation = z.infer<typeof AdminWechatIdentityMutationSchema>;
 export type AdminWechatMembersQuery = z.infer<typeof AdminWechatMembersQuerySchema>;

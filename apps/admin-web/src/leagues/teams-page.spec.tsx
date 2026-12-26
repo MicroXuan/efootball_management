@@ -299,3 +299,51 @@ describe('league teams page', () => {
     expect(retryKey).toBe(firstKey);
   });
 });
+
+it.each([true, false])('shows robot status per device and respects team access (canManage=%s)', async canManage => {
+  const user = userEvent.setup();
+  const fallback = mockRoutes({ teams: [baseTeam] });
+  const request = vi.fn(async (path: string) => {
+    if (path.endsWith('/team-status')) return { canManage, devices: [
+      { id: 'd1', name: 'Windows', groups: ['一群', '二群'], boundUserIds: [userId] },
+      { id: 'd2', name: 'Agent', groups: ['三群'], boundUserIds: [] }
+    ] };
+    if (path.includes('/members?')) return { items: [], nextCursor: null };
+    return fallback(path);
+  });
+  renderPage(request);
+  await user.click(await screen.findByRole('button', { name: '阿贾克斯 微信机器人 部分关联 1/2' }));
+  await screen.findByText('一群、二群');
+  if (!canManage) {
+    expect(screen.queryByRole('button', { name: '查看成员' })).not.toBeInTheDocument();
+    return;
+  }
+  await user.click(screen.getAllByRole('button', { name: '查看成员' })[1]!);
+  await screen.findByText(/当前球队 阿贾克斯/);
+  expect(request.mock.calls.some(([path]) => path.endsWith('/d2/members?limit=30&leagueId=' + leagueId))).toBe(true);
+});
+
+it('prefills the exact team owner and prevents a second binding when already linked', async () => {
+  const user = userEvent.setup();
+  const fallback = mockRoutes({ teams: [baseTeam] });
+  let bound = false;
+  const writes: unknown[] = [];
+  const request = vi.fn(async (path: string, options?: { method?: string; body?: unknown }) => {
+    if (path.endsWith('/team-status')) return { canManage: true, devices: [
+      { id: 'd1', name: 'Agent', groups: ['一群'], boundUserIds: bound ? [userId] : [] }
+    ] };
+    if (path.includes('/members?')) return { items: [
+      { id: 'm1', groupName: '一群', wechatContactId: 'wx1', displayName: '小宣', lastObservedAt: '2026-10-26T10:00:00Z', binding: null }
+    ], nextCursor: null };
+    if (options?.method === 'PUT') { bound = true; writes.push(options.body); return {}; }
+    return fallback(path);
+  });
+  renderPage(request);
+  await user.click(await screen.findByRole('button', { name: '阿贾克斯 微信机器人 未关联' }));
+  await user.click(await screen.findByRole('button', { name: '关联此成员' }));
+  expect(writes).toEqual([]);
+  await user.click(await screen.findByRole('button', { name: '确认关联' }));
+  await waitFor(() => expect(writes).toEqual([expect.objectContaining({ observedMemberId: 'm1', userId })]));
+  await screen.findByText('关联已更新，成员下一次查询或报价将使用新状态。');
+  await waitFor(() => expect(screen.queryByRole('button', { name: '关联此成员' })).not.toBeInTheDocument());
+});

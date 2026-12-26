@@ -42,3 +42,34 @@ it('does not let a late response from a previous device replace the current list
   await waitFor(() => expect(screen.queryByText('旧设备成员')).not.toBeInTheDocument());
   expect(screen.getByText('新设备成员')).toBeInTheDocument();
 });
+
+it('requires explicit selection and review, skipping ambiguous names and avoiding duplicate owners', async () => {
+  const user = userEvent.setup();
+  const candidate = { teamId: 't1', userId: 'u1', userName: '小王', publicUserNo: '000001', teamName: '球队', leagueName: '联赛', ownerAlias: '王', reasons: ['用户昵称相同'] };
+  const other = { ...candidate, userId: 'u2', teamId: 't2', publicUserNo: '000002' };
+  const items = [
+    { ...member, displayName: '小王', suggestions: [candidate, other] },
+    { ...member, id: 'm2', wechatContactId: 'wx2', displayName: '小王', suggestions: [candidate] },
+    { ...member, id: 'm3', wechatContactId: 'wx3', displayName: '小杨', suggestions: [{ ...candidate, userName: '小杨', teamId: 't3', userId: 'u3' }] }
+  ];
+  const writes: unknown[] = [];
+  const request = vi.fn(async (path: string, options: { method?: string; body?: unknown }) => {
+    if (options.method === 'PUT') { writes.push(options.body); return { count: 2 }; }
+    return { items: path.includes('observed-groups') ? [] : items, nextCursor: null };
+  });
+  render(<WechatBotMembersPanel deviceId="d1" api={{ request } as unknown as AdminApi} />);
+  expect(await screen.findByRole('button', { name: '批量关联（0）' })).toBeDisabled();
+  await user.click(screen.getByText('仅选本页唯一匹配（1）'));
+  const boxes = screen.getAllByRole('checkbox');
+  expect(boxes[3]).toBeChecked();
+  await user.click(boxes[0]!);
+  expect(boxes[2]).toBeDisabled();
+  await user.click(screen.getByText('批量关联（2）'));
+  expect(writes).toEqual([]);
+  await user.click(screen.getByText('确认批量关联'));
+  await screen.findByText('已关联 2 名成员。');
+  expect(writes).toEqual([{ idempotencyKey: expect.any(String), items: [
+    { observedMemberId: 'm1', teamId: 't1', userId: 'u1', expectedDisplayName: '小王' },
+    { observedMemberId: 'm3', teamId: 't3', userId: 'u3', expectedDisplayName: '小杨' }
+  ] }]);
+});

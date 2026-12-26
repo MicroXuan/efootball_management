@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Inject, Param, Put, Query, UseGuards } from '@nestjs/common';
-import { AdminWechatIdentityMutationSchema, AdminWechatMembersQuerySchema, ResourceIdSchema, WechatIdentityUserQuerySchema, type AdminWechatIdentityMutation, type AdminWechatMembersQuery } from '@efm/contracts';
+import { AdminWechatBatchSchema, AdminWechatIdentityMutationSchema, AdminWechatMembersQuerySchema, ResourceIdSchema, WechatIdentityUserQuerySchema, type AdminWechatBatch, type AdminWechatIdentityMutation, type AdminWechatMembersQuery } from '@efm/contracts';
 import { AdminAuthGuard } from '../admin-auth/admin-auth.guard.js';
 import { CurrentAdmin, type CurrentAdminIdentity } from '../admin-auth/current-admin.decorator.js';
 import { AdminScopeGuard, PlatformAdminOnly } from '../admin/admin-scope.guard.js';
@@ -26,12 +26,21 @@ export class AdminWechatIdentitiesController {
     @Body(new ZodValidationPipe(AdminWechatIdentityMutationSchema)) input: AdminWechatIdentityMutation) {
     return this.service.saveBinding(admin.id, deviceId, input);
   }
+  @Put('identity-bindings/batch')
+  batch(@CurrentAdmin() admin: CurrentAdminIdentity, @Param('deviceId', new ZodValidationPipe(ResourceIdSchema)) deviceId: string,
+    @Body(new ZodValidationPipe(AdminWechatBatchSchema)) input: AdminWechatBatch) {
+    return this.service.bindRecommendations(admin.id, deviceId, input);
+  }
 }
 
 @Controller('admin/leagues/:leagueId/wechat-bot/members')
 @UseGuards(AdminAuthGuard, AdminScopeGuard)
 export class AdminLeagueWechatMembersController {
   constructor(@Inject(AdminWechatIdentitiesService) private readonly service: AdminWechatIdentitiesService) {}
+  @Get('team-status')
+  teamStatus(@CurrentAdmin() admin: CurrentAdminIdentity, @Param('leagueId', new ZodValidationPipe(ResourceIdSchema)) leagueId: string) {
+    return this.service.teamStatus(admin.id, leagueId);
+  }
   @Get()
   list(@CurrentAdmin() admin: CurrentAdminIdentity, @Param('leagueId', new ZodValidationPipe(ResourceIdSchema)) leagueId: string,
     @Query(new ZodValidationPipe(AdminWechatMembersQuerySchema)) query: AdminWechatMembersQuery) {
