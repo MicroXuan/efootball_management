@@ -581,8 +581,22 @@ describe.each([
     for (const channel of ['MINIPROGRAM', 'WECHAT_GROUP'] as const) {
       const batch = await createPreparedBatch(`暂停超时-${channel}`, 1, { bidChannel: channel, playerOffset: 5 });
       const basePath = `/v1/admin/leagues/${leagueId}/player-auctions/${batch.id}`;
-      await request(app.getHttpServer()).post(`${basePath}/start`).set(adminHeaders())
-        .send({ expectedVersion: batch.version }).expect(201);
+      const startHeaders = adminHeaders();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await request(app.getHttpServer()).post(`${basePath}/start`).set(startHeaders)
+          .send({ expectedVersion: batch.version }).expect(201);
+      }
+      const notices = await prisma.wechatOutboxMessage.findMany({
+        where: { deviceId, text: { contains: `暂停超时-${channel}` } }
+      });
+      if (channel === 'WECHAT_GROUP') {
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toMatchObject({ targetId: groupWechatId, targetType: 'GROUP' });
+        expect(notices[0]!.text).toContain('提名拍卖：第1名球员拍卖开始！');
+        expect(notices[0]!.text).toContain('起拍价：50');
+      } else {
+        expect(notices).toHaveLength(0);
+      }
       if (channel === 'MINIPROGRAM') {
         const active = await prisma.playerAuctionBatch.findUniqueOrThrow({ where: { id: batch.id } });
         await request(app.getHttpServer()).post(`${basePath}/pause`).set(adminHeaders())

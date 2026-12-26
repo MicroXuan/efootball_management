@@ -17,6 +17,8 @@ import { RosterTransactionsService } from '../league-rosters/roster-transactions
 import { PlayerAuctionError, auctionVersionConflict } from './player-auction.errors.js';
 import { PlayerAuctionStateService } from './player-auction-state.service.js';
 import { PlayerAuctionWorker } from './player-auction-worker.js';
+import { PlayerAuctionMessageFormatter } from './player-auction-message.formatter.js';
+import { paginateWechatMessage } from '../wechat-bot/wechat-message-formatter.js';
 
 const DETAIL_INCLUDE = {
   groupBinding: { select: { displayName: true } },
@@ -291,8 +293,12 @@ export class AdminPlayerAuctionsService {
     return this.receipts.execute(actorAdminId, `admin.player-auction.${action}:${batchId}`, key, async (tx) => {
       const batch = await this.batch(tx, leagueId, batchId);
       await tx.$queryRaw`SELECT id FROM leagues WHERE id = ${leagueId} FOR UPDATE`;
-      if (action === 'start') await this.state.startBatch(tx, batch.id, input.expectedVersion);
-      else if (action === 'pause') await this.state.pauseBatch(tx, batch.id, input.expectedVersion);
+      if (action === 'start') {
+        const started = await this.state.startBatch(tx, batch.id, input.expectedVersion);
+        if (batch.bidChannel === 'WECHAT_GROUP') {
+          await this.enqueueOpening(tx, batch, started.lotId);
+        }
+      } else if (action === 'pause') await this.state.pauseBatch(tx, batch.id, input.expectedVersion);
       else await this.state.resumeBatch(tx, batch.id, input.expectedVersion);
       await this.audit.record(tx, {
         actorAdminId,
@@ -304,6 +310,39 @@ export class AdminPlayerAuctionsService {
       });
       return this.view(await this.batch(tx, leagueId, batchId));
     }, input);
+  }
+
+  private async enqueueOpening(tx: Prisma.TransactionClient, batch: BatchRecord, lotId: string) {
+    const group = batch.groupBindingId && await tx.wechatGroupBinding.findFirst({
+      where: {
+        id: batch.groupBindingId, leagueId: batch.leagueId, enabled: true,
+        device: { status: 'ACTIVE' }, capabilities: { some: { capability: 'PLAYER_AUCTION' } }
+      },
+      select: { deviceId: true, wechatGroupId: true }
+    });
+    if (!group) throw new PlayerAuctionError('AUCTION_GROUP_INVALID', '请确认拍卖群和机器人设备已启用', 409);
+    const first = batch.lots.find(lot => lot.id === lotId);
+    if (!first) throw new PlayerAuctionError('AUCTION_LOTS_REQUIRED', '没有可开始的拍卖球员', 409);
+    const formatter = new PlayerAuctionMessageFormatter();
+    const opening = formatter.opening({
+      displayOrder: first.displayOrder, playerName: first.playerNameSnapshot,
+      playerSnapshot: first.playerSnapshot as Record<string, unknown>,
+      startingPrice: first.startingPrice, minimumIncrement: first.minimumIncrement
+    });
+    const queue = formatter.queue(batch.lots.map(lot => ({
+      displayOrder: lot.displayOrder, playerName: lot.playerNameSnapshot, startingPrice: lot.startingPrice
+    })));
+    // Put the live lot on the first page even for long queues. The admin receipt,
+    // state change and notifications commit together, so a retry cannot resend.
+    const pages = paginateWechatMessage(batch.name, [opening, queue]);
+    const now = Date.now();
+    await tx.wechatOutboxMessage.createMany({
+      data: pages.map((text, index) => ({
+        deviceId: group.deviceId, targetType: 'GROUP' as const, targetId: group.wechatGroupId,
+        businessKey: `auction:${batch.id}:admin-start:${index}`, text, priority: 500,
+        scheduledAt: new Date(now + index)
+      }))
+    });
   }
 
   async cancel(actorAdminId: string, leagueId: string, batchId: string, input: CancelPlayerAuctionBatchRequest, key: string) {
