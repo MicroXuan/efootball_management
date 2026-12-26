@@ -1,0 +1,177 @@
+# 在 Linux 云服务器试用 Agent WeChat
+
+现有 Windows 桥接程序继续服务原有微信群，原配置无需修改。群成员仍可直接发送 `120` 出价。试点使用另一个微信号、独立测试群、专用 EFM 设备和测试联赛。禁止用 Windows 机器人的微信号扫码，避免挤掉现有登录。不要把两个机器人接到同一个竞拍群。
+
+[Agent WeChat v4.15.0](https://github.com/thisnick/agent-wechat/tree/v4.15.0) 属于非官方客户端，存在登录受限、封号和上游协议变化的风险。它在服务器保存登录状态和消息。只使用获得授权的测试账号，限制主机访问并保护磁盘和备份。桥接程序的白名单只约束 EFM 接入范围，客户端本身仍能看到该账号的其他会话。
+
+## 同一个新微信号服务体验和正式环境
+
+阿里云主机只运行一个 Agent WeChat 客户端。双环境服务用 `shared.conf` 覆盖单环境的启动命令。下文的单环境命令仅供单独试点参考，不要同时运行两套桥接程序。两个环境可以分阶段启用。共用账号掉线会影响两边，Windows 原账号独立运行。
+
+- 以 `deploy/agent-wechat/shared.example.toml` 为模板，实际配置在 `/etc/efm-agent/shared.toml`。初次部署时两个 `enabled` 均为 `false`，群和私聊列表为空。保留 `/etc/efm-agent/activation-approved` 不存在的状态，服务保持禁用。
+- 待获准扫码后，使用独立的新微信号登录一次。填入该账号的 `account_id` 与 `own_username`。为体验和正式分别建新群，使用稳定群 ID 分流。群名仅供核对，同名群也必须核对 ID。群、私聊联系人、设备、令牌不得跨环境复用。只接收列入本机名单并经对应后台授权的群消息。私聊默认关闭。
+- 每个环境在其后台独立新建 Agent 设备。先只配置 `[staging]` 的 `device_id`、`group_ids` 和 `enabled = true`。先用帮助命令核实隔离，准备测试数字出价时设置 `bid_order = "event_cursor"`。正式环境发布专用心跳并通过验收前，保持 `[production].enabled = false`。API 地址与代码内的环境对应表必须一致，防止互换。
+- `/etc/efm-agent/bridge.env` 仅限 root 读取。设置限定到新账号且仅有 read 和 send 权限的 `EFM_AGENT_WECHAT_TOKEN`，另设 `EFM_AGENT_STAGING_BRIDGE_TOKEN`，正式接入时再设置 `EFM_AGENT_PRODUCTION_BRIDGE_TOKEN`。不要填入 Windows 令牌或客户端所有者令牌。
+- 两条线路分别维护心跳、事件游标、SQLite 队列和日志，状态位于 `/var/lib/efm-agent/{staging,production}/` 下。共用账号的发信请求串行提交，回执独立核验。修改路由前暂停相关拍卖，核对待发消息和未确认任务。不要在进行中的拍卖里换群或换设备。
+
+以下命令只验证配置和待机状态，不登录、发信或访问业务 API。启用前需要另行批准。运行 `shared ... run` 会自动向已启用的环境发送心跳和真实业务请求。
+
+```bash
+sudo systemd-run --quiet --wait --pipe --collect -p User=efm-agent \
+  -p EnvironmentFile=/etc/efm-agent/bridge.env \
+  /opt/efm/apps/wechat-bridge/.venv/bin/python -m efm_wechat_bridge.shared \
+  /etc/efm-agent/shared.toml check
+systemctl show efm-agent-bridge -p ActiveState -p UnitFileState
+```
+
+获准启动后，确认配置检查只列出目标环境，再由管理员创建上述批准文件并启动服务。在该环境的后台绑定对应新群和测试联赛。用另一位成员测试帮助、开拍、直接数字出价和截止边界。确认另一环境没有收到群资料、报价或回复。若需回退，先停止并禁用桥接服务、移走批准文件，保留队列和日志。恢复之前的安装包与配置时依旧保持停机，避免误启旧单环境命令。
+
+## 单环境试点的四种运行模式
+
+| 命令 | Agent 单账号权限 | 对 EFM 的影响 | 发微信 |
+| --- | --- | --- | --- |
+| `observe` | read | 无请求，仅读取本机最近 100 条事件并输出计数 | 否 |
+| `doctor` | read | 初始化本地游标，向 EFM 注册心跳、上报群并获取授权 | 否 |
+| `run --dry-send` | read | **真实上传消息和成员，可触发业务写入并产生待发送回复** | 否 |
+| `run --enable-send` | read 和 send | 真实处理命令并领取回复，另需 `send_enabled = true` | 是 |
+
+只看收消息效果时用 `observe`。日常试点可从 `doctor` 直接进入受控收发。使用过 `--dry-send` 时，启用发送前先核对积压回复，防止旧通知被发出。
+
+## 1. 启动微信客户端
+
+以下命令使用 Linux、Bash、Docker Compose v2、系统 Python 3.12 和 uv。假设已将含本次变更的 Git 版本检出到 `/opt/efm`，部署账户能在项目目录安装依赖。主机开启时钟同步。使用专用主机，本机 6174 端口不得被其他服务占用，也不要通过反向代理或安全组向公网开放。配置固定了镜像版本和摘要。
+
+```bash
+cd /opt/efm/apps/wechat-bridge/deploy/agent-wechat
+# 仅首次初始化执行。已有密钥时保留原文件。
+sudo bash -euo pipefail <<'SHELL'
+umask 077
+mkdir -p secrets
+chmod 700 secrets
+set -C
+head -c 32 /dev/urandom | base64 > secrets/api-token
+chown 10001:10001 secrets/api-token
+chmod 600 secrets/api-token
+SHELL
+sudo docker compose config --quiet
+sudo docker compose up -d
+curl --noproxy '*' --retry 5 --retry-connrefused -fsS http://127.0.0.1:6174/health
+```
+
+健康检查应返回 `{"status":"ok"}`。在受信终端创建账号并扫码，已有试点账号时跳过创建。以下函数在上述目录使用。
+
+```bash
+pilot_wechat_cli() {
+  sudo docker compose exec agent-wechat-native wx --token-file /run/secrets/wechat-api-token "$@"
+}
+pilot_wechat_cli accounts create --alias efm-pilot
+pilot_wechat_cli auth login
+pilot_wechat_cli --json accounts list
+pilot_wechat_cli --json groups list
+read -rp '输入试点 account id ' PILOT_ACCOUNT
+pilot_wechat_cli --json tokens create efm-read --accounts "$PILOT_ACCOUNT" --scopes read
+```
+
+记下账号的 `id`、`ownUsername` 和测试群的 `id`。妥善保存最后一条命令返回的只读密钥，不要录屏或粘贴到聊天。桥接程序拒绝所有者密钥、多账号密钥和额外权限。客户端须处于 `online` 且使用 `native_push`。
+
+## 2. 验证只读收信
+
+```bash
+cd /opt/efm/apps/wechat-bridge
+uv sync --frozen --no-dev --python /usr/bin/python3.12
+umask 077
+cp -n deploy/agent-wechat/agent.example.toml deploy/agent-wechat/agent.toml
+vi deploy/agent-wechat/agent.toml
+read -rsp '输入 Agent 单账号只读密钥 ' EFM_AGENT_WECHAT_TOKEN
+echo
+export EFM_AGENT_WECHAT_TOKEN
+.venv/bin/efm-wechat-bridge --config deploy/agent-wechat/agent.toml observe
+```
+
+此时只需配置 `[agent_wechat]` 的 `account_id`、`own_username`、`group_ids`。群 ID 以 `@chatroom` 结尾。私聊默认关闭，需要测试时将授权联系人的稳定微信 ID 放入 `private_ids`。群名、昵称不能代替 ID。
+
+让另一位测试成员发送 `赛程`、`120` 和普通聊天，30 秒内再次执行 `observe`。确认 `groups` 和 `numeric` 数量符合预期。计数是当前样本的快照，重复执行可能包含同一消息。默认 `bid_order = "disabled"` 时只统计数字，群数字不提交 EFM。历史同步、自己发出的消息、读取时已撤回的消息、超过 30 秒或超前 5 秒以上的消息会被过滤。
+
+## 3. 绑定独立 EFM 设备
+
+先通过项目既有 Git 流程发布含新路由的 API 和管理后台。体验环境 `efm-dev`、`efm-admin-dev` 保持从 `MicroXuan/efootball_management` 的 `dev` 分支构建。此次没有数据库迁移。Agent 使用签名接口 `POST /v1/wechat-bot/bridge/agent-wechat/heartbeat`，旧 API 会拒绝连接，不能改用 Windows 心跳地址。
+
+在平台管理的「群机器人」中新建设备。填写配置文件的 `[bridge]`，其中 `api_url` 为 EFM 的 HTTPS 根地址，无需追加 `/v1`，`device_id` 是新设备 UUID，`state_dir` 改为 `"/var/lib/efm-agent"`。保留 `send_enabled = false`。实际运行使用同一个服务用户、状态目录及进程锁。
+
+```bash
+cd /opt/efm/apps/wechat-bridge
+id efm-agent >/dev/null 2>&1 || sudo useradd --system --user-group --home-dir /var/lib/efm-agent --shell /usr/sbin/nologin efm-agent
+sudo install -d -o root -g efm-agent -m 0750 /etc/efm-agent
+sudo install -d -o efm-agent -g efm-agent -m 0700 /var/lib/efm-agent
+sudo install -o root -g efm-agent -m 0640 deploy/agent-wechat/agent.toml /etc/efm-agent/agent.toml
+sudo touch /etc/efm-agent/bridge.env
+sudo chmod 0600 /etc/efm-agent/bridge.env
+sudoedit /etc/efm-agent/bridge.env
+sudo install -m 0644 deploy/agent-wechat/efm-agent-bridge.service /etc/systemd/system/
+sudo systemctl daemon-reload
+unset EFM_AGENT_WECHAT_TOKEN
+```
+
+在仅 root 可读的 `bridge.env` 写入两行。替换下方占位值，禁止复用 Windows 的设备令牌。确保服务用户可以读取项目源码、执行虚拟环境中的 Python。若项目安装时使用了严格的 umask，单独给服务用户授予源码及虚拟环境的读取和目录穿越权限，保留密钥目录的权限。
+
+```dotenv
+EFM_AGENT_WECHAT_TOKEN=刚才签发的只读密钥
+EFM_AGENT_BRIDGE_TOKEN=新建EFM设备的一次性令牌
+```
+
+通过临时 systemd 服务运行预检，与正式试点共享同一份配置和本地队列。避免同时启动多个实例。
+
+```bash
+pilot_bridge_check() {
+  sudo systemd-run --wait --pipe --collect --uid=efm-agent \
+    -p EnvironmentFile=/etc/efm-agent/bridge.env -p UMask=0077 \
+    --setenv=TMPDIR=/var/lib/efm-agent \
+    /opt/efm/apps/wechat-bridge/.venv/bin/efm-wechat-bridge \
+    --config /etc/efm-agent/agent.toml "$@"
+}
+pilot_bridge_check doctor
+```
+
+检查 `passed`、群数量和后台设备的接入方式、版本与心跳。在测试联赛里绑定该设备发现的独立测试群，按需启用查询或拍卖。群 ID、名称和成员资格均需匹配。后台拒绝跨接入方式复用已注册设备，也会拒绝与其他活跃设备已启用群重叠的 Agent 心跳。私信回复还需有近期命令或后台返回的近期联系人授权。已有身份、管理权限和操作确认规则继续生效。
+
+首次初始化以当时的最新事件为起点。预检之后到正式启动之间收到的近期消息仍可能被处理，等后台显示接收健康再发测试命令。
+
+## 4. 启用测试群收发和纯数字出价
+
+在同一 Bash 会话中签发独立的收发密钥，保留原只读密钥供预检使用。
+
+```bash
+cd /opt/efm/apps/wechat-bridge/deploy/agent-wechat
+pilot_wechat_cli --json tokens create efm-send --accounts "$PILOT_ACCOUNT" --scopes read --scopes send
+sudoedit /etc/efm-agent/bridge.env
+sudoedit /etc/efm-agent/agent.toml
+```
+
+把 `EFM_AGENT_WECHAT_TOKEN` 换成刚签发的收发密钥。在 `[bridge]` 设 `send_enabled = true`，在 `[agent_wechat]` 设 `bid_order = "event_cursor"` 才会提交数字报价。只想测试查询时保留 `disabled`。
+
+```bash
+sudo systemctl start efm-agent-bridge
+sudo journalctl -u efm-agent-bridge -n 50 --no-pager
+```
+
+1. 测试群发送「赛程」，确认只有试点号回复。测试私聊时核对绑定、权限和二次确认。白名单外群及联系人不应触发命令。
+2. 在测试联赛选择「微信群」出价渠道，完成竞拍人身份绑定，设置起拍价和加价幅度并开拍。两人依次直接发送 `120`、`130`，无需 @ 或命令前缀。核对审计明细、最高价、低价拒绝、倒计时、暂停恢复及人工审核。小程序大厅批次继续拒绝群数字。
+3. 用测试账号对照同秒同价、截止前后、断线重连和进程重启。检查每条微信消息仅产生一次有效处理，已确认的回复没有重发。断线时检查后台设备状态与拍卖恢复流程。
+4. 通过试点验收后可用 `sudo systemctl enable efm-agent-bridge` 设置开机启动。
+
+**正式群继续用 Windows。** Agent 的消息时间可能只有秒级精度，同秒使用本地事件游标排序。该顺序不能保证与 Windows 的 `sort_seq` 一致。正式切换前须实测同秒竞争和截止边界，并明确排序规则。
+
+## 停止与排障
+
+```bash
+sudo systemctl disable --now efm-agent-bridge
+cd /opt/efm/apps/wechat-bridge/deploy/agent-wechat
+sudo docker compose stop
+```
+
+只停试点。在 EFM 后台停用试点群和设备，核对未完成拍卖及待发任务。长期下线时撤销试点密钥。保留 Docker 卷、配置与 SQLite 以便核对，避免使用 `down -v`。Windows 端无需换号、改令牌或重启。
+
+- `BRIDGE_CHANNEL_CONFLICT` 或 `AGENT_GROUP_IN_USE` 时核对独立设备、账号和群。保留原 Windows 绑定。
+- `AGENT_TOKEN_SCOPE_INVALID` 时对照运行模式检查密钥。单独运行 `doctor` 需要只读密钥。
+- 收到 HTTP 410、`AGENT_CURSOR_EXPIRED`、游标回退或数据目录身份变化时，先暂停测试批次并停服务。备份客户端卷和本地状态，按微信消息 ID、报价审计及待发记录人工核对缺口。优先恢复匹配的数据目录。只有确认没有待处理记录、完成对账后，才可使用新的空状态目录从最新事件重新开始。
+- 发送结果未知时按 EFM 任务 ID 查询原发送记录。核对目标、正文和微信消息 ID 后再决定如何处理及复位熔断。不要直接重发。

@@ -1,0 +1,20 @@
+# 一个 Agent WeChat 登录。两套 API 分别注册新设备。先留空，扫码后按真实 ID 配置。
+account_id = ""
+own_username = ""
+state_dir = "/var/lib/efm-agent"
+
+[staging]
+enabled = false
+api_url = "https://efm-dev-330149-5-1495246258.sh.run.tcloudbase.com"
+device_id = ""
+group_ids = []
+private_ids = []
+bid_order = "disabled"
+
+[production]
+enabled = false
+api_url = "https://efm-api-production-330440-8-1495246258.sh.run.tcloudbase.com"
+device_id = ""
+group_ids = []
+private_ids = []
+bid_order = "disabled"

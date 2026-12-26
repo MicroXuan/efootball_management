@@ -1,0 +1,31 @@
+name: efm-wechat-pilot
+services:
+  agent-wechat-native:
+    image: ghcr.io/thisnick/agent-wechat-native:v4.15.0@sha256:326da4fe123b7b263f30160525d166cfc8dd681b0236a69be16df8f1ecc387b2
+    network_mode: host
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m,mode=1777
+    volumes:
+      - native-data:/var/lib/agent-wechat
+      - native-scratch:/var/cache/agent-wechat
+      - ./server.toml:/etc/agent-wechat/server/config.toml:ro
+    secrets:
+      - source: native-api-token
+        target: wechat-api-token
+    stop_grace_period: 30s
+    restart: unless-stopped
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  native-data:
+  native-scratch:
+secrets:
+  native-api-token:
+    file: ./secrets/api-token

@@ -43,7 +43,8 @@ class DoctorReport(BaseModel):
 class StructuredLogger:
     """JSON-lines logger that accepts codes and counters, never exception messages."""
 
-    def __init__(self, *, stream: IO[str] | None = None, log_dir: Path | None = None) -> None:
+    def __init__(self, *, stream: IO[str] | None = None, log_dir: Path | None = None, route: str | None = None) -> None:
+        self._route = route
         self._stream = stream or sys.stderr
         self._lock = threading.Lock()
         self._file = None
@@ -54,6 +55,8 @@ class StructuredLogger:
 
     def emit(self, event: str, **fields: object) -> None:
         safe: dict[str, object] = {"event": event, "at": datetime.now(UTC).isoformat()}
+        if self._route:
+            safe["route"] = self._route
         for key, value in fields.items():
             if key in {"token", "text", "message", "path", "exception", "body"}:
                 continue
@@ -240,13 +243,17 @@ class BridgeRuntime:
                 self._persist_scan_cursors()
                 self._receiver_succeeded()
                 return 0
-            results = self.api.upload_messages(pending)
+            filter_pending = getattr(self.transport, "filter_pending", None)
+            deliver = filter_pending(pending) if callable(filter_pending) else pending
+            if len(deliver) != len(pending):
+                self.logger.emit("pending_expired_or_revoked", count=len(pending) - len(deliver))
+            results = self.api.upload_messages(deliver) if deliver else []
             by_id = {
                 str(item.get("messageId")): item
                 for item in results
                 if isinstance(item, dict) and item.get("status") in {"ACCEPTED", "DUPLICATE", "IGNORED"}
             }
-            if any(event.message_id not in by_id for event in pending):
+            if any(event.message_id not in by_id for event in deliver):
                 self._receiver_failed("INBOUND_UPLOAD_INCOMPLETE")
                 self.logger.emit("inbound_upload_incomplete", count=len(pending))
                 return 0
@@ -254,8 +261,8 @@ class BridgeRuntime:
             self.spool.ack_inbound([event.message_id for event in pending], watermark=watermark)
             self._persist_scan_cursors()
             self._receiver_succeeded()
-            self.logger.emit("inbound_uploaded", count=len(pending))
-            return len(pending)
+            self.logger.emit("inbound_uploaded", count=len(deliver))
+            return len(deliver)
         except Exception as error:
             self._receiver_failed(self._error_code(error, "INBOUND_CYCLE_FAILED"), error)
             self.logger.emit("inbound_cycle_failed", code=self._error_code(error, "INBOUND_CYCLE_FAILED"))
@@ -285,7 +292,9 @@ class BridgeRuntime:
                 self.api.ack_outbox(task.id, ack)
                 processed += 1
                 continue
-            if existing and existing.status in {"IN_FLIGHT", "AMBIGUOUS"}:
+            reconcile = getattr(self.transport, "reconcile", None)
+            resume = existing and existing.status == "IN_FLIGHT" and callable(reconcile) and existing.task == task
+            if existing and not resume and existing.status in {"IN_FLIGHT", "AMBIGUOUS"}:
                 if existing.status == "IN_FLIGHT":
                     self.spool.mark_outbox_ambiguous(task.id, "PROCESS_RESTART_DURING_SEND")
                 ack = SendAck(
@@ -298,11 +307,12 @@ class BridgeRuntime:
                 processed += 1
                 break
 
-            self.spool.remember_outbox(task)
-            self.spool.mark_outbox_in_flight(task.id)
+            if not resume:
+                self.spool.remember_outbox(task)
+                self.spool.mark_outbox_in_flight(task.id)
             send_started = time.monotonic()
             try:
-                result = self.transport.send(task)
+                result = reconcile(task) if resume else self.transport.send(task)
                 self.logger.emit("send_result", task_id=str(task.id), status=result.status.value,
                                  code=result.error_code, duration_ms=round((time.monotonic() - send_started) * 1000))
             except Exception:
@@ -363,6 +373,11 @@ class BridgeRuntime:
         if not items:
             return 0
         try:
+            enrich = getattr(self.transport, "enrich_members", None)
+            if callable(enrich):
+                items = enrich(items)
+                if not items:
+                    return 0
             self.api.upload_observed_members(items)
             self.spool.ack_observed_members(items)
             self._member_failures = 0
@@ -374,7 +389,7 @@ class BridgeRuntime:
             self.logger.emit("members_upload_failed", code=self._error_code(error, "MEMBERS_UPLOAD_FAILED"), pending=self.spool.member_queue_depth())
             return 0
 
-    def run_forever(self) -> None:
+    def run_forever(self, shutdown: threading.Event | None = None) -> None:
         self.logger.emit("bridge_started", enable_send=self.enable_send)
         workers = [
             threading.Thread(target=self._supervise, args=("members", self.upload_members_once, 5), daemon=True),
@@ -396,6 +411,10 @@ class BridgeRuntime:
         ]
         for worker in workers:
             worker.start()
+        if shutdown is not None:
+            while not self._stop.is_set():
+                if shutdown.wait(0.25):
+                    self.request_stop()
         for worker in workers:
             worker.join()
 

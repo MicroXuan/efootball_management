@@ -9,31 +9,16 @@ from datetime import UTC, datetime
 from threading import RLock
 from typing import Any, Protocol
 
+from .commands import GROUP_COMMAND, PRIVATE_COMMAND, normalize_command
 from .models import InboundEvent, ObservedGroup, ObservedMember, OutboxTask
 from .dependency_safety import initialize_wechat_dependency, silence_wechat_logging
 from .transport import SendResult, SendStatus, TransportHealth
 
-_PRIVATE_COMMAND = re.compile(r"^(?:绑定\s+\d{6}|帮助|录分帮助|转会帮助|拍卖帮助|当前设置|联赛|赛季|球队|拍卖列表|(?:赛程|阵容|拍卖|切换联赛|切换赛季|报分|晋级|转会|开始拍卖|暂停拍卖|继续拍卖|取消拍卖|恢复拍卖|审核成交|调整成交|作废成交|确认|取消|操作)(?:\s.*|[A-Za-z0-9].*)?)$")
-_GROUP_COMMAND = re.compile(r"^(?:帮助|查询赛程|我的赛程|开始拍卖|暂停拍卖|继续拍卖|取消拍卖|\d+|赛程(?:\s*\d+)?)$")
 _GROUP_SENDER_PREFIX = re.compile(r"^(wxid_[0-9A-Za-z_]+):\s*\r?\n")
 _TRAILING_CONTROL_PADDING = re.compile(r"[\x00-\x1f\x7f]+$")
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,256}$")
 _TEXT_TYPES = {1, "1", "TEXT", "文本"}
 
-
-
-def normalize_command(text: str, group: bool = False) -> str:
-    text = re.sub(r"^查询赛程(?=\s|\d|$)", "赛程", text.strip())
-    if group and text == "赛程":
-        return "查询赛程"
-    text = re.sub(r"^(阵容|拍卖)\s*([ta])([1-9]\d*)(?=\s|$)",
-                  lambda m: f"{m[1]} {m[2].upper()}{m[3]}", text, flags=re.I)
-    if re.match(r"^(报分|晋级|转会|开始拍卖|暂停拍卖|继续拍卖|取消拍卖|恢复拍卖|审核成交|调整成交|作废成交)\s", text):
-        reason = re.search(r"\s+原因[:：]", text)
-        end = reason.start() if reason else len(text)
-        return re.sub(r"\s+([mtpal])([1-9]\d*)(?=\s|$)",
-                      lambda m: f" {m[1].upper()}{m[2]}", text[:end], flags=re.I) + text[end:]
-    return text
 
 class WechatDatabase(Protocol):
     def get_self_info(self) -> object: ...
@@ -319,9 +304,9 @@ class WechatautoReceiver:
                     )
         if not text or len(text) > 2_000:
             return None
-        if group and not _GROUP_COMMAND.fullmatch(text):
+        if group and not GROUP_COMMAND.fullmatch(text):
             return None
-        if not group and (sender_id != conversation_id or not _PRIVATE_COMMAND.fullmatch(text)):
+        if not group and (sender_id != conversation_id or not PRIVATE_COMMAND.fullmatch(text)):
             return None
 
         sort_seq = self._positive_int(raw.get("sort_seq"))
@@ -398,8 +383,8 @@ class WechatautoReceiver:
         text = normalize_command(text, username.endswith("@chatroom"))
         if username.endswith("@chatroom"):
             text = _GROUP_SENDER_PREFIX.sub("", text, count=1).strip()
-            return bool(_GROUP_COMMAND.fullmatch(text))
-        return bool(_PRIVATE_COMMAND.fullmatch("帮助" if text == "幫助" else text))
+            return bool(GROUP_COMMAND.fullmatch(text))
+        return bool(PRIVATE_COMMAND.fullmatch("帮助" if text == "幫助" else text))
 
     @classmethod
     def _parse_cursors(cls, value: str | None) -> dict[str, int]:

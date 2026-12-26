@@ -1,0 +1,23 @@
+[Unit]
+Description=EFM Agent WeChat bridge (isolated pilot)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+User=efm-agent
+WorkingDirectory=/opt/efm/apps/wechat-bridge
+EnvironmentFile=/etc/efm-agent/bridge.env
+Environment=PYTHONDONTWRITEBYTECODE=1 TMPDIR=/var/lib/efm-agent
+ExecStart=/opt/efm/apps/wechat-bridge/.venv/bin/efm-wechat-bridge --config /etc/efm-agent/agent.toml run --enable-send
+Restart=always
+RestartSec=15
+StateDirectory=efm-agent
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateDevices=true
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

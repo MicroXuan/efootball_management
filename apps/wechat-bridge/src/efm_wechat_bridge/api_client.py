@@ -62,7 +62,9 @@ class EfmBridgeClient:
         self.close()
 
     def heartbeat(self, payload: Mapping[str, object]) -> dict[str, Any]:
-        return self._post("/v1/wechat-bot/bridge/heartbeat", dict(payload))
+        # Older EFM deployments must reject the pilot, never treat it as a Windows account change.
+        route = "agent-wechat/heartbeat" if self._settings.agent_wechat else "heartbeat"
+        return self._post(f"/v1/wechat-bot/bridge/{route}", dict(payload))
 
     def upload_observed_members(self, items: Sequence[ObservedMember]) -> None:
         response = self._post("/v1/wechat-bot/bridge/observed-members", {"items": [

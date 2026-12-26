@@ -524,3 +524,13 @@ def test_observed_groups_excludes_left_groups_even_with_retained_sessions() -> N
 
     receiver = WechatautoReceiver(database=MembershipDatabase(), enabled_group_ids=set(), robot_user_id="robot-wxid")
     assert [g.wechat_group_id for g in receiver.observed_groups()] == ["league@chatroom"]
+
+
+def test_windows_numeric_bid_preserves_original_sequence_and_ignores_unauthorized_groups():
+    receiver = WechatautoReceiver(
+        database=object(), enabled_group_ids={"league@chatroom"}, robot_user_id="robot-wxid",
+    )
+    event = receiver.normalize(raw_message(content="  120  "))
+    assert event is not None and event.text == "120"
+    assert event.sequence == "00000000000000008001" and event.sender_id == "member-wxid"
+    assert receiver.normalize(raw_message(content="120", conversation_id="other@chatroom")) is None
