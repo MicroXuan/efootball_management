@@ -34,6 +34,7 @@ describe('WeChat bot foundation acceptance', () => {
   let leagueTeamId = '';
   let deviceId = '';
   let deviceToken = '';
+  const devices: string[] = [];
 
   const adminAuth = () => ({ Authorization: `Bearer ${adminToken}` });
 
@@ -197,7 +198,7 @@ describe('WeChat bot foundation acceptance', () => {
   });
 
   afterAll(async () => {
-    if (deviceId) {
+    for (const deviceId of devices) {
       await prisma.wechatBindingCode.deleteMany({ where: { OR: [{ consumedByDeviceId: deviceId }, { userId }] } });
       await prisma.wechatIdentityBinding.deleteMany({ where: { deviceId } });
       await prisma.wechatOutboxMessage.deleteMany({ where: { deviceId } });
@@ -232,6 +233,25 @@ describe('WeChat bot foundation acceptance', () => {
     await prisma.$disconnect();
   });
 
+  it('pins a new agent device and refuses cross-channel heartbeats without disabling it', async () => {
+    const created = await request(app.getHttpServer()).post('/v1/admin/wechat-bot/devices')
+      .set(adminAuth()).send({ name: 'Agent WeChat 验收机器人' }).expect(201);
+    deviceId = created.body.device.id;
+    devices.push(deviceId);
+    deviceToken = created.body.token;
+    const url = '/v1/wechat-bot/bridge/agent-wechat/heartbeat';
+    const input = {
+      wechatAccountId: `agent-${runId}`, wechatVersion: 'agent-wechat/4.15.0', loginStatus: 'LOGGED_IN',
+      screenLocked: false, outboundQueueDepth: 0, observedGroupsComplete: true,
+      observedGroups: [{ wechatGroupId: `pilot-${runId}@chatroom`, displayName: '独立试验群' }]
+    };
+    await bridgePost(url, input).expect(200);
+    await bridgePost('/v1/wechat-bot/bridge/heartbeat', { ...input, wechatVersion: '4.1.15.50' }).expect(409);
+    await bridgePost(url, { ...input, wechatAccountId: 'unexpected' }).expect(409);
+    const current = await prisma.wechatBotDevice.findUniqueOrThrow({ where: { id: deviceId } });
+    expect(current).toMatchObject({ status: 'ACTIVE', circuitStatus: 'CLOSED', wechatAccountId: input.wechatAccountId });
+  });
+
   it('isolates query-only, auction-only, and combined groups while deduplicating inbound batches', async () => {
     const createdDevice = await request(app.getHttpServer())
       .post('/v1/admin/wechat-bot/devices')
@@ -239,6 +259,7 @@ describe('WeChat bot foundation acceptance', () => {
       .send({ name: 'Windows 验收机器人' })
       .expect(201);
     deviceId = createdDevice.body.device.id as string;
+    devices.push(deviceId);
     deviceToken = createdDevice.body.token as string;
 
     await bridgePost('/v1/wechat-bot/bridge/heartbeat', {

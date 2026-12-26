@@ -57,3 +57,14 @@ it('shows a newly created credential once in a modal', async () => {
     method: 'POST', body: { name: '新机器人' }
   })));
 });
+
+it('distinguishes an independent Agent WeChat device from Windows', async () => {
+  const request = vi.fn().mockResolvedValue({ items: [
+    device, { ...device, id: '22222222-2222-4222-8222-222222222222', name: '试验设备', wechatVersion: 'agent-wechat/4.15.0' }
+  ] });
+  render(<WechatBotDevicesPage api={{ request } as unknown as AdminApi} />);
+  expect(await screen.findByText('Agent WeChat')).toBeInTheDocument();
+  expect(screen.getByText('4.15.0')).toBeInTheDocument();
+  expect(screen.getByText('Windows')).toBeInTheDocument();
+  expect(screen.getByText('4.1.15.13')).toBeInTheDocument();
+});

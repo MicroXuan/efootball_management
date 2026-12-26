@@ -33,6 +33,16 @@ export class WechatBridgeController {
     return this.bridge.heartbeat(request.bridgePrincipal!.deviceId, body);
   }
 
+  // Do not fall back to the legacy heartbeat on older servers. It revokes bindings on account changes.
+  @Post('agent-wechat/heartbeat')
+  @HttpCode(200)
+  agentHeartbeat(
+    @Req() request: BridgeRequest,
+    @Body(new ZodValidationPipe(WechatBridgeHeartbeatSchema)) body: WechatBridgeHeartbeat
+  ) {
+    return this.bridge.heartbeat(request.bridgePrincipal!.deviceId, body, 'agent-wechat');
+  }
+
   @Post('observed-members')
   @HttpCode(200)
   observedMembers(@Req() request: BridgeRequest, @Body(new ZodValidationPipe(WechatObservedMembersBatchSchema)) body: WechatObservedMembersBatch) {

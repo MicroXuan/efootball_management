@@ -17,12 +17,33 @@ export class WechatBridgeService {
     @Optional() @Inject(WECHAT_BOT_CONFIG) private readonly config?: WechatBotRuntimeConfig
   ) {}
 
-  async heartbeat(deviceId: string, input: WechatBridgeHeartbeat) {
+  async heartbeat(deviceId: string, input: WechatBridgeHeartbeat, channel: 'windows' | 'agent-wechat' = 'windows') {
     const now = new Date();
     const changedAccount = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM wechat_bot_devices WHERE id = ${deviceId} FOR UPDATE`;
       const device = await tx.wechatBotDevice.findUniqueOrThrow({ where: { id: deviceId } });
-      if (input.wechatAccountId && device.wechatAccountId && input.wechatAccountId !== device.wechatAccountId) {
+      // Bind a fresh device to one channel under the same lock as account updates.
+      const agent = channel === 'agent-wechat';
+      const registered = Boolean(device.wechatVersion || device.wechatAccountId || device.lastHeartbeatAt);
+      const existingAgent = device.wechatVersion?.startsWith('agent-wechat/') ?? false;
+      const accountChanged = input.wechatAccountId && device.wechatAccountId && device.wechatAccountId !== input.wechatAccountId;
+      const missingAccount = !input.wechatAccountId && (!device.wechatAccountId || input.loginStatus === 'LOGGED_IN');
+      if (input.wechatVersion.startsWith('agent-wechat/') !== agent
+        || (registered && existingAgent !== agent)
+        || (agent && (missingAccount || accountChanged))) {
+        throw new ConflictException({ code: 'BRIDGE_CHANNEL_CONFLICT', message: '请为 Agent WeChat 使用独立的设备和微信号' });
+      }
+      if (agent && input.observedGroups.length > 0) {
+        const overlap = await tx.wechatGroupBinding.findFirst({
+          where: {
+            deviceId: { not: deviceId }, enabled: true, device: { status: 'ACTIVE' },
+            wechatGroupId: { in: input.observedGroups.map((group) => group.wechatGroupId) }
+          },
+          select: { id: true }
+        });
+        if (overlap) throw new ConflictException({ code: 'AGENT_GROUP_IN_USE', message: '试验群不能与现有机器人共用' });
+      }
+      if (accountChanged) {
         await tx.wechatIdentityBinding.updateMany({ where: { deviceId, status: 'ACTIVE' }, data: {
           status: 'DISABLED', version: { increment: 1 }, unboundAt: now, revokedReason: 'ROBOT_ACCOUNT_CHANGED'
         } });
@@ -75,7 +96,9 @@ export class WechatBridgeService {
     });
     if (changedAccount) throw new ConflictException({ code: 'ROBOT_ACCOUNT_CHANGED', message: '机器人账号已变更，设备已停用，请为新账号配置新设备' });
     const recovery = this.moduleRef?.get<PlayerAuctionRecoveryHook>(PLAYER_AUCTION_RECOVERY_HOOK, { strict: false });
-    if (input.loginStatus !== 'LOGGED_IN' || input.screenLocked) {
+    if (channel === 'agent-wechat' && input.receiverHealth?.status === 'RECOVERING') {
+      await recovery?.onBridgeUnavailable(deviceId, 'AGENT_RECEIVER_UNAVAILABLE');
+    } else if (input.loginStatus !== 'LOGGED_IN' || input.screenLocked) {
       await recovery?.onBridgeUnavailable(deviceId, input.screenLocked ? 'WINDOW_SESSION_LOCKED' : 'WECHAT_NOT_LOGGED_IN');
     } else {
       recovery?.bridgeAvailable(deviceId);
