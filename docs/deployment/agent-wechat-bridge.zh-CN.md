@@ -9,10 +9,19 @@
 阿里云主机只运行一个 Agent WeChat 客户端。双环境服务用 `shared.conf` 覆盖单环境的启动命令。下文的单环境命令仅供单独试点参考，不要同时运行两套桥接程序。两个环境可以分阶段启用。共用账号掉线会影响两边，Windows 原账号独立运行。
 
 - 以 `deploy/agent-wechat/shared.example.toml` 为模板，实际配置在 `/etc/efm-agent/shared.toml`。初次部署时两个 `enabled` 均为 `false`，群和私聊列表为空。保留 `/etc/efm-agent/activation-approved` 不存在的状态，服务保持禁用。
-- 待获准扫码后，使用独立的新微信号登录一次。填入该账号的 `account_id` 与 `own_username`。为体验和正式分别建新群，使用稳定群 ID 分流。群名仅供核对，同名群也必须核对 ID。群、私聊联系人、设备、令牌不得跨环境复用。只接收列入本机名单并经对应后台授权的群消息。私聊默认关闭。
+- 待获准扫码后，使用独立的新微信号登录一次。填入该账号的 `account_id` 与 `own_username`。为体验和正式分别建新群，使用稳定群 ID 分流。群名仅供核对，同名群也必须核对 ID。两个环境的群、设备、令牌和各自的 `private_ids` 保持独立。只接收列入本机名单并经对应后台授权的群消息。私聊默认关闭。
 - 每个环境在其后台独立新建 Agent 设备。先只配置 `[staging]` 的 `device_id`、`group_ids` 和 `enabled = true`。先用帮助命令核实隔离，准备测试数字出价时设置 `bid_order = "event_cursor"`。正式环境发布专用心跳并通过验收前，保持 `[production].enabled = false`。API 地址与代码内的环境对应表必须一致，防止互换。
 - `/etc/efm-agent/bridge.env` 仅限 root 读取。设置限定到新账号且仅有 read 和 send 权限的 `EFM_AGENT_WECHAT_TOKEN`，另设 `EFM_AGENT_STAGING_BRIDGE_TOKEN`，正式接入时再设置 `EFM_AGENT_PRODUCTION_BRIDGE_TOKEN`。不要填入 Windows 令牌或客户端所有者令牌。
 - 两条线路分别维护心跳、事件游标、SQLite 队列和日志，状态位于 `/var/lib/efm-agent/{staging,production}/` 下。共用账号的发信请求串行提交，回执独立核验。修改路由前暂停相关拍卖，核对待发消息和未确认任务。不要在进行中的拍卖里换群或换设备。
+
+### 同一个管理员微信管理两套环境
+
+在 `shared.toml` 顶层的 `shared_admin_ids` 中填写已核对身份且两边都允许的微信稳定 ID。此模式下两个环境的 `private_ids` 都留空。空名单保持原来的独立私聊配置。每个环境分别开启 `WECHAT_BOT_PRIVATE_SCORE_ENABLED` 和 `WECHAT_BOT_PRIVATE_MANAGEMENT_ENABLED`，并由平台管理员把私聊候选关联到该环境的后台管理员。首次私聊分别发送 `帮助` 和 `体验 帮助`。白名单只允许收发，后台关联和联赛权限仍分别检查。
+
+- 正式环境直接发送 `当前设置`、`赛程` 或 `拍卖列表`，也接受显式的 `正式 ` 前缀。
+- 体验环境每条命令均须加 `体验 `，包括 `体验 确认 确认码`、`体验 取消 确认码` 和 `体验 操作 确认码`。确认码应使用本次预览给出的实际值。消息不会在两边转发或自动切换。
+- 回复标明环境。发出 `暂停拍卖` 前务必确认前缀，该操作立即生效。群内赛程、数字出价和拍卖公告继续按群 ID 分流。
+- 切换私聊模式前确认收发队列为空、没有待确认的管理操作，避免历史消息与新规则混用。
 
 以下命令只验证配置和待机状态，不登录、发信或访问业务 API。启用前需要另行批准。运行 `shared ... run` 会自动向已启用的环境发送心跳和真实业务请求。
 

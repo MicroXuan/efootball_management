@@ -1,4 +1,4 @@
-"""One Agent account, independent EFM sessions, mutually exclusive conversations."""
+"""One Agent account, independent EFM sessions, disjoint groups and explicitly routed private commands."""
 from __future__ import annotations
 
 import argparse
@@ -42,6 +42,7 @@ class SharedConfig(BaseModel):
     account_id: str
     own_username: str
     state_dir: Path
+    shared_admin_ids: frozenset[str] = frozenset()
     staging: Route
     production: Route
 
@@ -52,6 +53,8 @@ class SharedConfig(BaseModel):
             raise ValueError("INVALID_ROUTE_DESTINATION")
         if a.group_ids & b.group_ids or a.private_ids & b.private_ids:
             raise ValueError("CONVERSATION_OVERLAP")
+        if self.shared_admin_ids and (a.private_ids or b.private_ids):
+            raise ValueError("MIXED_PRIVATE_ROUTING")
         if a.device_id and a.device_id == b.device_id:
             raise ValueError("DEVICE_OVERLAP")
         used = {env.get(key) for key in (
@@ -72,7 +75,8 @@ class SharedConfig(BaseModel):
             used.add(token)
             agent = AgentSettings(
                 account_id=self.account_id, own_username=self.own_username,
-                group_ids=route.group_ids, private_ids=route.private_ids, bid_order=route.bid_order,
+                group_ids=route.group_ids, private_ids=self.shared_admin_ids or route.private_ids,
+                private_route=name if self.shared_admin_ids else None, bid_order=route.bid_order,
             )
             result[name] = BridgeSettings(
                 environment="production", transport="agent_wechat", agent_wechat=agent,

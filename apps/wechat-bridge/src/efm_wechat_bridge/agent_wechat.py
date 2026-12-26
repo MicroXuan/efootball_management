@@ -247,7 +247,16 @@ class AgentWechatTransport:
             self._members[thread, sender] = ObservedMember(
                 wechat_group_id=thread, wechat_contact_id=sender, display_name=None, observed_at=stamp
             )
-        text = normalize_command(msg["body"], group)
+        body = msg["body"].strip()
+        if not group and self.settings.private_route:
+            # Classify once from the original text. A malformed or disabled staging
+            # command must never fall through to the production API.
+            staging = body.startswith("体验")
+            if staging != (self.settings.private_route == "staging"):
+                return None
+            if staging or body.startswith("正式"):
+                body = re.sub(r"^(?:体验|正式)\s*[:：]?\s*", "", body, count=1)
+        text = normalize_command(body, group)
         if not group and text == "幫助":
             text = "帮助"
         if len(text) > 2000 or not (GROUP_COMMAND if group else PRIVATE_COMMAND).fullmatch(text):
@@ -344,6 +353,17 @@ class AgentWechatTransport:
             or (recent is not None and (datetime.now(UTC) - recent).total_seconds() < 86400)
         )
 
+    def _reply_text(self, task: OutboxTask) -> str:
+        route = self.settings.private_route
+        if task.target_type != "PRIVATE" or not route:
+            return task.text
+        if route == "production":
+            return "【正式】\n" + task.text
+        # Keep the generated confirmation instructions safe to copy verbatim.
+        body = re.sub(r"(?m)^((?:放弃：)?)(确认|取消|操作) ([A-Fa-f0-9]{12})$",
+                      r"\1体验 \2 \3", task.text)
+        return "【体验】每条命令前加「体验 」，省略则发往正式环境。\n" + body
+
     def _key(self, task: OutboxTask) -> str:
         return str(uuid5(self._namespace, str(task.id))) if self._namespace else str(task.id)
 
@@ -370,7 +390,7 @@ class AgentWechatTransport:
                     and msg["threadId"] == task.target_id
                     and msg["direction"] == "outgoing"
                     and msg["type"] == 1
-                    and msg["body"] == task.text
+                    and msg["body"] == self._reply_text(task)
                     and not msg.get("recall")
                 ):
                     return SendResult(status=SendStatus.SENT, readback_message_id=server_id)
@@ -402,7 +422,7 @@ class AgentWechatTransport:
                 res = self.client.post(
                     self.base + "sends",
                     headers={"Idempotency-Key": self._key(task)},
-                    json={"threadId": task.target_id, "text": task.text},
+                    json={"threadId": task.target_id, "text": self._reply_text(task)},
                 )
             return self._confirm(task, res.raise_for_status().json())
         except (httpx.HTTPError, RuntimeError, KeyError, ValueError, TypeError):
