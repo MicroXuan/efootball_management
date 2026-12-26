@@ -40,6 +40,7 @@ git diff --check
 - [微信群机器人基础验收与运维](docs/development/wechat-bot-foundation-verification.zh-CN.md)
 - [微信群球员拍卖验收手册](docs/development/player-auction-bot-verification.zh-CN.md)
 - [Windows 微信 Bridge 部署、验收与回滚](docs/deployment/windows-wechat-bridge.zh-CN.md)
+- [Agent WeChat 云服务器独立试点、数字出价与回滚](docs/deployment/agent-wechat-bridge.zh-CN.md)
 - [联赛球队迁移与回滚手册](docs/development/league-team-migration.zh-CN.md)
 - [联赛赛季体系实施路线图](docs/superpowers/plans/2026-09-26-league-season-pyramid-roadmap.md)
 

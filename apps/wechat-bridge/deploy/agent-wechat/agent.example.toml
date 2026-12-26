@@ -1,0 +1,20 @@
+# 使用独立的试验设备、测试号和测试群。observe 仅使用 [agent_wechat]。
+[bridge]
+transport = "agent_wechat"
+environment = "production"
+api_url = "https://league.example.com"
+device_id = "00000000-0000-0000-0000-000000000000"
+state_dir = "state"
+send_enabled = false
+poll_interval_seconds = 0.5
+heartbeat_interval_seconds = 5
+outbox_claim_limit = 1
+
+[agent_wechat]
+# 分别取自 wx --json accounts list 返回的 id 和 ownUsername。
+account_id = "account-REPLACE"
+own_username = "wxid_REPLACE"
+group_ids = ["REPLACE@chatroom"]
+private_ids = []
+# 仅为独立试验群演练数字竞价时改为 "event_cursor"。正式群继续用 Windows。
+bid_order = "disabled"

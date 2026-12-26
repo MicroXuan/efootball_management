@@ -9,12 +9,11 @@ from datetime import UTC, datetime
 from threading import RLock
 from typing import Any, Protocol
 
+from .commands import GROUP_COMMAND, PRIVATE_COMMAND, normalize_command
 from .models import InboundEvent, ObservedGroup, ObservedMember, OutboxTask
 from .dependency_safety import initialize_wechat_dependency, silence_wechat_logging
 from .transport import SendResult, SendStatus, TransportHealth
 
-_PRIVATE_COMMAND = re.compile(r"^(?:绑定\s+\d{6}|帮助|联赛|赛季|球队|拍卖列表|赛程(?:\s*[1-9]\d{0,3})?|(?:切换联赛|切换赛季|报分|晋级|转会|阵容|拍卖|开始拍卖|暂停拍卖|继续拍卖|取消拍卖|恢复拍卖|审核成交|调整成交|作废成交|确认|取消|操作)\s+.{1,1000})$")
-_GROUP_COMMAND = re.compile(r"^(?:帮助|查询赛程|我的赛程|开始拍卖|暂停拍卖|继续拍卖|下一位|取消拍卖|\d+)$")
 _GROUP_SENDER_PREFIX = re.compile(r"^(wxid_[0-9A-Za-z_]+):\s*\r?\n")
 _TRAILING_CONTROL_PADDING = re.compile(r"[\x00-\x1f\x7f]+$")
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.@:-]{1,256}$")
@@ -45,8 +44,11 @@ class WechatautoReceiver:
         robot_user_id: str,
         expected_wechat_version: str = "4.1.15.13",
         version_provider: Callable[[], str | None] | None = None,
+        database_factory: Callable[[], object] | None = None,
     ) -> None:
         self._database = database
+        self._database_factory = database_factory
+        self._confirmed_account_id: str | None = None
         self._enabled_group_ids = frozenset(enabled_group_ids)
         self._robot_user_id = robot_user_id
         self._expected_wechat_version = expected_wechat_version
@@ -82,10 +84,25 @@ class WechatautoReceiver:
             raise RuntimeError("WECHAT_DATABASE_INITIALIZATION_FAILED") from error
         return cls(
             database=database,
+            database_factory=lambda: initialize_wechat_dependency(WeChatDB),
             enabled_group_ids=enabled_group_ids,
             robot_user_id=robot_user_id,
             expected_wechat_version=expected_wechat_version,
         )
+
+    def recover(self) -> None:
+        # Keep persisted cursors and in-memory pending observations intact.
+        with self._database_lock:
+            if self._database_factory is None:
+                raise RuntimeError("WECHAT_RECOVERY_UNAVAILABLE")
+            candidate = self._database_factory()
+            info = getattr(candidate, "get_self_info")()
+            account = info.get("username") if isinstance(info, Mapping) else None
+            if not account:
+                raise RuntimeError("WECHAT_NOT_LOGGED_IN")
+            if (self._confirmed_account_id or self._robot_user_id) and account != (self._confirmed_account_id or self._robot_user_id):
+                raise RuntimeError("WECHAT_ACCOUNT_CHANGED")
+            self._database = candidate
 
     def health(self) -> TransportHealth:
         with self._database_lock:
@@ -100,6 +117,8 @@ class WechatautoReceiver:
             account_id = self._safe_string(info.get("username")) if isinstance(info, Mapping) else None
             if not account_id or not _SAFE_ID.fullmatch(account_id) or account_id.endswith("@chatroom"):
                 return self._unhealthy("WECHAT_ACCOUNT_UNAVAILABLE")
+            if self._confirmed_account_id is None:
+                self._confirmed_account_id = account_id
             self._robot_user_id = account_id
             version = self._version_provider() if self._version_provider else self._expected_wechat_version
             if version != self._expected_wechat_version:
@@ -113,17 +132,22 @@ class WechatautoReceiver:
                 database_available=True,
                 sender_available=False,
             )
-        except Exception:
-            return self._unhealthy("WECHAT_DATABASE_UNAVAILABLE")
+        except Exception as error:
+            return self._unhealthy("WECHAT_DATABASE_UNAVAILABLE").model_copy(update={"error_type": type(error).__name__})
 
     def observed_groups(self) -> list[ObservedGroup]:
         with self._database_lock:
             return self._observed_groups_unlocked()
 
     def _observed_groups_unlocked(self) -> list[ObservedGroup]:
-        sessions = self._sessions()
+        sessions = getattr(self._database, "get_groups")()
         groups: dict[str, ObservedGroup] = {}
         for session in sessions:
+            if not isinstance(session, Mapping):
+                raise ValueError("Invalid group snapshot")
+            members = session.get("members", [])
+            if not any(isinstance(member, Mapping) and member.get("username") == self._robot_user_id for member in members):
+                continue
             username = self._safe_string(session.get("username"))
             if not username or not username.endswith("@chatroom"):
                 continue
@@ -170,13 +194,17 @@ class WechatautoReceiver:
                         since_seq=cursor,
                         limit=200,
                     )
-                except Exception:
-                    break
+                except Exception as error:
+                    raise RuntimeError("WECHAT_MESSAGE_READ_FAILED") from error
                 page_max = cursor
+                detail_pending = False
                 for raw in messages:
                     if not isinstance(raw, Mapping):
                         continue
                     row = self._hydrate_raw_message(username, raw)
+                    if self._command_needs_message_detail(username, row):
+                        detail_pending = True
+                        break
                     row.setdefault("conversation_id", username)
                     rows.append(row)
                     page_max = max(page_max, self._positive_int(row.get("sort_seq")) or 0)
@@ -184,7 +212,7 @@ class WechatautoReceiver:
                     break
                 cursor = page_max
                 scanned[username] = cursor
-                if len(messages) < 200 or len(rows) >= 2000:
+                if detail_pending or len(messages) < 200 or len(rows) >= 2000:
                     break
 
         self._scanned_cursors = {key: value for key, value in scanned.items() if key != "*"}
@@ -253,7 +281,7 @@ class WechatautoReceiver:
                     return None
                 sender_id = prefixed_sender_id
                 text = text[prefix.end():].strip()
-        text = _TRAILING_CONTROL_PADDING.sub("", text).strip()
+        text = normalize_command(_TRAILING_CONTROL_PADDING.sub("", text).strip(), group)
         if not group and text == "幫助":
             text = "帮助"
         if (
@@ -276,9 +304,9 @@ class WechatautoReceiver:
                     )
         if not text or len(text) > 2_000:
             return None
-        if group and not _GROUP_COMMAND.fullmatch(text):
+        if group and not GROUP_COMMAND.fullmatch(text):
             return None
-        if not group and (sender_id != conversation_id or not _PRIVATE_COMMAND.fullmatch(text)):
+        if not group and (sender_id != conversation_id or not PRIVATE_COMMAND.fullmatch(text)):
             return None
 
         sort_seq = self._positive_int(raw.get("sort_seq"))
@@ -302,8 +330,8 @@ class WechatautoReceiver:
     def _sessions(self) -> list[Mapping[str, object]]:
         try:
             sessions = getattr(self._database, "get_sessions")(limit=500)
-        except Exception:
-            return []
+        except Exception as error:
+            raise RuntimeError("WECHAT_SESSION_READ_FAILED") from error
         return [session for session in sessions if isinstance(session, Mapping)]
 
     def _nickname(self, username: str) -> str:
@@ -341,6 +369,22 @@ class WechatautoReceiver:
                 stable_key = f"{username}\0{row['sort_seq']}\0{local_id}".encode("utf-8")
                 row["server_id"] = f"local:{sha256(stable_key).hexdigest()}"
         return row
+
+    @staticmethod
+    def _command_needs_message_detail(username: str, row: Mapping[str, object]) -> bool:
+        if row.get("type") not in _TEXT_TYPES or row.get("sender_id") == 2:
+            return False
+        if WechatautoReceiver._safe_string(row.get("server_id")):
+            return False
+        content = row.get("content")
+        if not isinstance(content, str):
+            return False
+        text = _TRAILING_CONTROL_PADDING.sub("", content).strip()
+        text = normalize_command(text, username.endswith("@chatroom"))
+        if username.endswith("@chatroom"):
+            text = _GROUP_SENDER_PREFIX.sub("", text, count=1).strip()
+            return bool(GROUP_COMMAND.fullmatch(text))
+        return bool(PRIVATE_COMMAND.fullmatch("帮助" if text == "幫助" else text))
 
     @classmethod
     def _parse_cursors(cls, value: str | None) -> dict[str, int]:

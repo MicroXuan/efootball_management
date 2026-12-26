@@ -14,7 +14,11 @@ import { createTestApp } from './test-app.js';
 
 config({ path: '../../.env', quiet: true });
 
-describe('Player auction group acceptance', () => {
+describe.each([
+  { channel: 'Windows', version: '4.1.15.50', heartbeat: '/v1/wechat-bot/bridge/heartbeat' },
+  { channel: 'Agent WeChat', version: 'agent-wechat/4.15.0', heartbeat: '/v1/wechat-bot/bridge/agent-wechat/heartbeat' }
+])('Player auction group acceptance with $channel', ({ channel, version, heartbeat }) => {
+  let eventCursor = 0;
   const prisma = new PrismaService();
   const runId = randomUUID();
   const groupWechatId = `auction-${runId}@chatroom`;
@@ -59,7 +63,9 @@ describe('Player auction group acceptance', () => {
     const databaseNow = databaseRows[0]!.databaseNow;
     const result = await bridgePost('/v1/wechat-bot/bridge/messages', { messages: [{
       messageId, conversationType: 'GROUP', conversationId: groupWechatId, senderId,
-      sentAt: databaseNow!.toISOString(), sequence: `${databaseNow!.getTime()}-${messageId}`, messageType: 'TEXT', text
+      sentAt: databaseNow!.toISOString(), sequence: channel === 'Agent WeChat'
+        ? String(++eventCursor).padStart(20, '0') : `${databaseNow!.getTime()}-${messageId}`,
+      messageType: 'TEXT', text
     }] }).expect(200);
     return { messageId, result: result.body.results[0] as { status: string; inboundId: string | null } };
   };
@@ -192,10 +198,10 @@ describe('Player auction group acceptance', () => {
     }
 
     const device = await request(app.getHttpServer()).post('/v1/admin/wechat-bot/devices')
-      .set({ Authorization: `Bearer ${adminToken}` }).send({ name: 'Windows 拍卖验收机器人' }).expect(201);
+      .set({ Authorization: `Bearer ${adminToken}` }).send({ name: `${channel} 拍卖验收机器人` }).expect(201);
     deviceId = device.body.device.id as string; deviceToken = device.body.token as string;
-    await bridgePost('/v1/wechat-bot/bridge/heartbeat', {
-      wechatAccountId: `auction-bot-${runId}`, wechatVersion: '4.1.15.50', loginStatus: 'LOGGED_IN',
+    await bridgePost(heartbeat, {
+      wechatAccountId: `auction-bot-${runId}`, wechatVersion: version, loginStatus: 'LOGGED_IN',
       listenerWatermark: 'auction-setup', screenLocked: false, outboundQueueDepth: 0,
       observedGroups: [{ wechatGroupId: groupWechatId, displayName: 'CELL 拍卖验收群' }]
     }).expect(200);
@@ -350,11 +356,10 @@ describe('Player auction group acceptance', () => {
         playerId: playerIds[0], playerCardId: cardIds[0], displayOrder: 1, startingPrice: 50, minimumIncrement: 10
       }] }).expect(409).expect(({ body }) => expect(body.error.code).toBe('AUCTION_PLAYER_ALREADY_OWNED'));
     const messages = await prisma.wechatOutboxMessage.findMany({ where: { deviceId }, select: { text: true } });
-    expect(messages.some((message) => message.text === '【上海申花】出价有效：⭐50⭐，倒计时重置为 30 秒。')).toBe(true);
-    expect(messages.some((message) => message.text === '【成都蓉城】出价有效：⭐70⭐，倒计时重置为 30 秒。')).toBe(true);
+    expect(messages.some((message) => message.text === '【上海申花】出价有效：50，倒计时重置为 30 秒。')).toBe(true);
+    expect(messages.some((message) => message.text === '【成都蓉城】出价有效：70，倒计时重置为 30 秒。')).toBe(true);
     for (const message of messages.filter((item) => item.text.includes('出价有效'))) {
-      expect(message.text.match(/⭐/g)).toHaveLength(2);
-      expect(message.text).toMatch(/⭐\d+⭐/);
+      expect(message.text).toMatch(/^【.+】出价有效：\d+，倒计时重置为 30 秒。$/);
     }
     expect(messages.some((message) => message.text.includes('无人有效出价'))).toBe(true);
     expect(messages.every((message) => !message.text.includes('确认“下一位”'))).toBe(true);
@@ -523,8 +528,8 @@ describe('Player auction group acceptance', () => {
     expect(duplicateUpload.result.status).toBe('DUPLICATE');
     expect((await prisma.playerAuctionBid.findUniqueOrThrow({ where: { inboundMessageId: firstUpload.result.inboundId! } })).result).toBe('RECOVERY_REQUIRED');
 
-    await bridgePost('/v1/wechat-bot/bridge/heartbeat', {
-      wechatVersion: 'test', loginStatus: 'LOGGED_IN', listenerWatermark: `recovered-${runId}`,
+    await bridgePost(heartbeat, {
+      wechatVersion: version, wechatAccountId: `auction-bot-${runId}`, loginStatus: 'LOGGED_IN', listenerWatermark: `recovered-${runId}`,
       screenLocked: false, outboundQueueDepth: 0,
       observedGroups: [{ wechatGroupId: groupWechatId, displayName: 'CELL 拍卖验收群' }]
     }).expect(200);
@@ -576,8 +581,22 @@ describe('Player auction group acceptance', () => {
     for (const channel of ['MINIPROGRAM', 'WECHAT_GROUP'] as const) {
       const batch = await createPreparedBatch(`暂停超时-${channel}`, 1, { bidChannel: channel, playerOffset: 5 });
       const basePath = `/v1/admin/leagues/${leagueId}/player-auctions/${batch.id}`;
-      await request(app.getHttpServer()).post(`${basePath}/start`).set(adminHeaders())
-        .send({ expectedVersion: batch.version }).expect(201);
+      const startHeaders = adminHeaders();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await request(app.getHttpServer()).post(`${basePath}/start`).set(startHeaders)
+          .send({ expectedVersion: batch.version }).expect(201);
+      }
+      const notices = await prisma.wechatOutboxMessage.findMany({
+        where: { deviceId, text: { contains: `暂停超时-${channel}` } }
+      });
+      if (channel === 'WECHAT_GROUP') {
+        expect(notices).toHaveLength(1);
+        expect(notices[0]).toMatchObject({ targetId: groupWechatId, targetType: 'GROUP' });
+        expect(notices[0]!.text).toContain('提名拍卖：第1名球员拍卖开始！');
+        expect(notices[0]!.text).toContain('起拍价：50');
+      } else {
+        expect(notices).toHaveLength(0);
+      }
       if (channel === 'MINIPROGRAM') {
         const active = await prisma.playerAuctionBatch.findUniqueOrThrow({ where: { id: batch.id } });
         await request(app.getHttpServer()).post(`${basePath}/pause`).set(adminHeaders())

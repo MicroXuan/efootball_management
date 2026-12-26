@@ -984,3 +984,15 @@ select { font: inherit; }
   justify-content: flex-end;
   margin-top: 20px;
 }
+
+.wechat-suggestions {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #f4f7f8;
+  overflow-wrap: anywhere;
+}
+.page-grid--teams > .data-card { min-width: 0; }

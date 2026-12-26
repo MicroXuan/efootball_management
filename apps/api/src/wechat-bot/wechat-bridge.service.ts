@@ -1,13 +1,12 @@
+import { normalizeWechatCommand, GROUP_COMMAND_CANDIDATE, PRIVATE_COMMAND_CANDIDATE } from './wechat-command-ux.js';
 import { WECHAT_BOT_CONFIG, type WechatBotRuntimeConfig } from './wechat-bot.config.js';
 import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { WechatBridgeHeartbeat, WechatInboundBatch, WechatInboundBatchResult } from '@efm/contracts';
+import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../database/prisma.service.js';
 import { WechatCommandRouterService } from './wechat-command-router.service.js';
 import { PLAYER_AUCTION_RECOVERY_HOOK, type PlayerAuctionRecoveryHook } from '../player-auctions/player-auction-recovery.hook.js';
-
-const GROUP_COMMAND = /^(?:帮助|查询赛程|我的赛程|开始拍卖|暂停拍卖|继续拍卖|取消拍卖|\d+)$/;
-const PRIVATE_PRIVATE_COMMAND = /^(?:绑定\s+\d{6}|帮助|联赛|赛季|球队|拍卖列表|赛程(?:\s*[1-9]\d{0,3})?|(?:切换联赛|切换赛季|报分|晋级|转会|阵容|拍卖|开始拍卖|暂停拍卖|继续拍卖|取消拍卖|恢复拍卖|审核成交|调整成交|作废成交|确认|取消|操作)\s+.{1,1000})$/u;
 
 @Injectable()
 export class WechatBridgeService {
@@ -18,12 +17,33 @@ export class WechatBridgeService {
     @Optional() @Inject(WECHAT_BOT_CONFIG) private readonly config?: WechatBotRuntimeConfig
   ) {}
 
-  async heartbeat(deviceId: string, input: WechatBridgeHeartbeat) {
+  async heartbeat(deviceId: string, input: WechatBridgeHeartbeat, channel: 'windows' | 'agent-wechat' = 'windows') {
     const now = new Date();
     const changedAccount = await this.prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM wechat_bot_devices WHERE id = ${deviceId} FOR UPDATE`;
       const device = await tx.wechatBotDevice.findUniqueOrThrow({ where: { id: deviceId } });
-      if (input.wechatAccountId && device.wechatAccountId && input.wechatAccountId !== device.wechatAccountId) {
+      // Bind a fresh device to one channel under the same lock as account updates.
+      const agent = channel === 'agent-wechat';
+      const registered = Boolean(device.wechatVersion || device.wechatAccountId || device.lastHeartbeatAt);
+      const existingAgent = device.wechatVersion?.startsWith('agent-wechat/') ?? false;
+      const accountChanged = input.wechatAccountId && device.wechatAccountId && device.wechatAccountId !== input.wechatAccountId;
+      const missingAccount = !input.wechatAccountId && (!device.wechatAccountId || input.loginStatus === 'LOGGED_IN');
+      if (input.wechatVersion.startsWith('agent-wechat/') !== agent
+        || (registered && existingAgent !== agent)
+        || (agent && (missingAccount || accountChanged))) {
+        throw new ConflictException({ code: 'BRIDGE_CHANNEL_CONFLICT', message: '请为 Agent WeChat 使用独立的设备和微信号' });
+      }
+      if (agent && input.observedGroups.length > 0) {
+        const overlap = await tx.wechatGroupBinding.findFirst({
+          where: {
+            deviceId: { not: deviceId }, enabled: true, device: { status: 'ACTIVE' },
+            wechatGroupId: { in: input.observedGroups.map((group) => group.wechatGroupId) }
+          },
+          select: { id: true }
+        });
+        if (overlap) throw new ConflictException({ code: 'AGENT_GROUP_IN_USE', message: '试验群不能与现有机器人共用' });
+      }
+      if (accountChanged) {
         await tx.wechatIdentityBinding.updateMany({ where: { deviceId, status: 'ACTIVE' }, data: {
           status: 'DISABLED', version: { increment: 1 }, unboundAt: now, revokedReason: 'ROBOT_ACCOUNT_CHANGED'
         } });
@@ -40,40 +60,51 @@ export class WechatBridgeService {
         await tx.wechatBotDevice.update({ where: { id: deviceId }, data: { status: 'DISABLED', circuitStatus: 'OPEN', circuitReason: 'ROBOT_ACCOUNT_CHANGED', circuitOpenedAt: now } });
         return true;
       }
-    await tx.wechatBotDevice.update({
-      where: { id: deviceId },
-      data: {
-        ...(input.wechatAccountId ? { wechatAccountId: input.wechatAccountId } : {}),
-        wechatVersion: input.wechatVersion,
-        loginStatus: input.loginStatus,
-        ...(input.listenerWatermark !== undefined ? { listenerWatermark: input.listenerWatermark } : {}),
-        screenLocked: input.screenLocked,
-        outboundQueueDepth: input.outboundQueueDepth,
-        lastHeartbeatAt: now
+      await tx.wechatBotDevice.update({
+        where: { id: deviceId },
+        data: {
+          ...(input.wechatAccountId ? { wechatAccountId: input.wechatAccountId } : {}),
+          wechatVersion: input.wechatVersion,
+          loginStatus: input.loginStatus,
+          receiverHealth: input.receiverHealth ?? Prisma.DbNull,
+          ...(input.listenerWatermark !== undefined ? { listenerWatermark: input.listenerWatermark } : {}),
+          screenLocked: input.screenLocked,
+          outboundQueueDepth: input.outboundQueueDepth,
+          lastHeartbeatAt: now
+        }
+      });
+      // Synchronize under the device lock, preserving bindings and history.
+      if (input.observedGroupsComplete && input.loginStatus === 'LOGGED_IN') {
+        await tx.wechatObservedGroup.updateMany({
+          where: { deviceId, wechatGroupId: { notIn: input.observedGroups.map((group) => group.wechatGroupId) } },
+          data: { available: false }
+        });
       }
-    });
+      await Promise.all(input.observedGroups.map((group) => tx.wechatObservedGroup.upsert({
+        where: { deviceId_wechatGroupId: { deviceId, wechatGroupId: group.wechatGroupId } },
+        create: {
+          deviceId,
+          available: true,
+          wechatGroupId: group.wechatGroupId,
+          displayName: group.displayName,
+          firstObservedAt: now,
+          lastObservedAt: now
+        },
+        update: { available: true, displayName: group.displayName, lastObservedAt: now }
+      })));
       return false;
     });
     if (changedAccount) throw new ConflictException({ code: 'ROBOT_ACCOUNT_CHANGED', message: '机器人账号已变更，设备已停用，请为新账号配置新设备' });
     const recovery = this.moduleRef?.get<PlayerAuctionRecoveryHook>(PLAYER_AUCTION_RECOVERY_HOOK, { strict: false });
-    if (input.loginStatus !== 'LOGGED_IN' || input.screenLocked) {
+    if (channel === 'agent-wechat' && input.receiverHealth?.status === 'RECOVERING') {
+      await recovery?.onBridgeUnavailable(deviceId, 'AGENT_RECEIVER_UNAVAILABLE');
+    } else if (input.loginStatus !== 'LOGGED_IN' || input.screenLocked) {
       await recovery?.onBridgeUnavailable(deviceId, input.screenLocked ? 'WINDOW_SESSION_LOCKED' : 'WECHAT_NOT_LOGGED_IN');
     } else {
       recovery?.bridgeAvailable(deviceId);
     }
-    await Promise.all(input.observedGroups.map((group) => this.prisma.wechatObservedGroup.upsert({
-      where: { deviceId_wechatGroupId: { deviceId, wechatGroupId: group.wechatGroupId } },
-      create: {
-        deviceId,
-        wechatGroupId: group.wechatGroupId,
-        displayName: group.displayName,
-        firstObservedAt: now,
-        lastObservedAt: now
-      },
-      update: { displayName: group.displayName, lastObservedAt: now }
-    })));
     const enabledGroups = await this.prisma.wechatGroupBinding.findMany({
-      where: { deviceId, enabled: true },
+      where: { deviceId, enabled: true, observedGroup: { available: true } },
       select: { wechatGroupId: true, displayName: true },
       orderBy: [{ wechatGroupId: 'asc' }]
     });
@@ -106,19 +137,19 @@ export class WechatBridgeService {
         continue;
       }
 
-      const commandText = message.text.trim();
+      const commandText = normalizeWechatCommand(message.text, message.conversationType === 'GROUP');
       let groupBindingId: string | null = null;
       if (message.conversationType === 'GROUP') {
         const binding = await this.prisma.wechatGroupBinding.findUnique({
           where: { deviceId_wechatGroupId: { deviceId, wechatGroupId: message.conversationId } },
           select: { id: true, enabled: true }
         });
-        if (!binding?.enabled || !GROUP_COMMAND.test(commandText)) {
+        if (!binding?.enabled || !GROUP_COMMAND_CANDIDATE.test(commandText)) {
           results.push({ messageId: message.messageId, status: 'IGNORED', inboundId: null, resultCode: 'IGNORED' });
           continue;
         }
         groupBindingId = binding.id;
-      } else if (message.conversationId !== message.senderId || !PRIVATE_PRIVATE_COMMAND.test(commandText)) {
+      } else if (message.conversationId !== message.senderId || !PRIVATE_COMMAND_CANDIDATE.test(commandText)) {
         results.push({ messageId: message.messageId, status: 'IGNORED', inboundId: null, resultCode: 'IGNORED' });
         continue;
       }

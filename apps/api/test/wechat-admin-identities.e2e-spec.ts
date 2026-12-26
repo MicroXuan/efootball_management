@@ -12,6 +12,8 @@ describe('administrator managed WeChat identity integration', () => {
   const db = new PrismaService();
   const run = randomUUID();
   const adminId = randomUUID(), deviceId = randomUUID(), userId = randomUUID(), otherUserId = randomUUID(), leagueId = randomUUID();
+  const ownerIds = [randomUUID(), randomUUID()];
+  const catalogIds = ownerIds.map(() => randomUUID());
   let memberId: string;
   let service: AdminWechatIdentitiesService;
   beforeAll(async () => {
@@ -33,6 +35,9 @@ describe('administrator managed WeChat identity integration', () => {
       await tx.wechatGroupBinding.deleteMany({ where: { deviceId } });
       await tx.wechatObservedGroup.deleteMany({ where: { deviceId } });
       await tx.wechatBotDevice.deleteMany({ where: { id: deviceId } });
+      await tx.leagueTeam.deleteMany({ where: { leagueId, ownerUserId: { in: ownerIds } } });
+      await tx.teamCatalogItem.deleteMany({ where: { id: { in: catalogIds } } });
+      await tx.user.deleteMany({ where: { id: { in: ownerIds } } });
       await tx.league.deleteMany({ where: { id: leagueId } });
       await tx.user.deleteMany({ where: { id: { in: [userId, otherUserId] } } });
       await tx.adminAccount.deleteMany({ where: { id: adminId } });
@@ -63,5 +68,39 @@ describe('administrator managed WeChat identity integration', () => {
     await expect(service.saveBinding(adminId, deviceId, { ...unbind, idempotencyKey: randomUUID() })).rejects.toThrow();
     const members = await service.listMembers(adminId, deviceId, { limit: 30 });
     expect(members.items[0]?.binding?.status).toBe('DISABLED');
+  });
+  it('limits candidates to this league, rolls back conflicts, and retries a confirmed batch once', async () => {
+    const items = [];
+    for (const [index, ownerUserId] of ownerIds.entries()) {
+      const name = 'owner-' + index;
+      const catalogTeamId = catalogIds[index]!;
+      await db.user.create({ data: { id: ownerUserId, wechatOpenId: 'verify-' + ownerUserId, displayName: name } });
+      await db.teamCatalogItem.create({ data: { id: catalogTeamId, sourceType: 'CUSTOM', shortName: name } });
+      const team = await db.leagueTeam.create({ data: {
+        leagueId, ownerUserId, ownerAlias: name, name, shortName: name, catalogTeamId, teamNumber: index + 1
+      } });
+      const member = await db.wechatObservedMember.create({ data: { deviceId, wechatGroupId: 'verify@chatroom',
+        wechatContactId: 'wxid_verify_' + index, displayName: name, firstObservedAt: new Date(), lastObservedAt: new Date() } });
+      items.push({ observedMemberId: member.id, userId: ownerUserId, teamId: team.id, expectedDisplayName: name });
+    }
+    const page = await service.listMembers(adminId, deviceId, { leagueId, limit: 30 });
+    for (const item of items) expect(page.items.find(m => m.id === item.observedMemberId)?.suggestions)
+      .toMatchObject([{ userId: item.userId, teamId: item.teamId }]);
+    expect((await service.listMembers(adminId, deviceId, { limit: 30, leagueId: randomUUID() })).items).toEqual([]);
+    expect((await service.listLeagueMembers(adminId, leagueId, { limit: 30 })).items.every(m => !m.suggestions)).toBe(true);
+    const batch = { items, idempotencyKey: randomUUID() };
+    await expect(service.bindRecommendations(userId, deviceId, batch)).rejects.toThrow();
+    for (const invalid of [items[0]!, { ...items[1]!, teamId: randomUUID() }, { ...items[1]!, expectedDisplayName: 'changed' }]) {
+      await expect(service.bindRecommendations(adminId, deviceId, { items: [items[0]!, invalid], idempotencyKey: randomUUID() })).rejects.toThrow();
+      expect((await service.teamStatus(adminId, leagueId)).devices[0]?.boundUserIds).toEqual([]);
+    }
+    const audits = await db.auditLog.count({ where: { actorAdminId: adminId } });
+    for (let retry = 0; retry < 2; retry++) expect(await service.bindRecommendations(adminId, deviceId, batch)).toEqual({ count: 2 });
+    await expect(service.bindRecommendations(adminId, deviceId, { ...batch, idempotencyKey: randomUUID() })).rejects.toThrow();
+    expect(await db.auditLog.count({ where: { actorAdminId: adminId } })).toBe(audits + 2);
+    expect(await service.teamStatus(adminId, leagueId)).toMatchObject({
+      canManage: true, devices: [{ id: deviceId, groups: ['verify group'], boundUserIds: expect.arrayContaining(ownerIds) }]
+    });
+    expect((await service.listMembers(adminId, deviceId, { limit: 30 })).items.every(m => !m.suggestions)).toBe(true);
   });
 });

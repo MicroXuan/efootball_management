@@ -1,0 +1,5 @@
+secrets/
+agent.toml
+bridge.env
+state/
+shared.toml

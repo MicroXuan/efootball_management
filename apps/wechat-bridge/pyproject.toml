@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "efm-wechat-bridge"
 version = "0.1.0"
-description = "Fail-closed Windows bridge for the EFM WeChat group bot"
+description = "EFM WeChat group bot bridge for Windows and Agent WeChat"
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "httpx>=0.28,<0.29",

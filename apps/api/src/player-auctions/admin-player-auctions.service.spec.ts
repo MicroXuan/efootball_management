@@ -369,10 +369,18 @@ describe('AdminPlayerAuctionsService', () => {
   });
 
   it('delegates idempotent admin lifecycle controls to the shared state machine', async () => {
-    const { service, state, batch } = harness();
+    const { service, state, batch, tx } = harness();
     batch.status = 'READY';
+    batch.lots = [{ id: 'lot-1', displayOrder: 1, playerNameSnapshot: '测试球员', playerSnapshot: {},
+      startingPrice: 50, minimumIncrement: 10, bids: [], review: null }];
+    state.startBatch.mockResolvedValue({ lotId: 'lot-1' });
+    tx.wechatGroupBinding.findFirst.mockResolvedValue({ deviceId: 'cloud', wechatGroupId: 'test@chatroom' });
+    tx.wechatOutboxMessage = { createMany: jest.fn() };
     await service.start('admin-1', 'league-1', 'batch-1', { expectedVersion: 1 }, 'start-1');
     expect(state.startBatch).toHaveBeenCalledWith(expect.anything(), 'batch-1', 1);
+    expect(tx.wechatOutboxMessage.createMany).toHaveBeenCalledWith({ data: [expect.objectContaining({
+      deviceId: 'cloud', targetId: 'test@chatroom', text: expect.stringContaining('测试球员')
+    })] });
 
     batch.status = 'ACTIVE';
     await service.pause('admin-1', 'league-1', 'batch-1', { expectedVersion: 2 }, 'pause-1');

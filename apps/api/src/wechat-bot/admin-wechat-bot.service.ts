@@ -13,6 +13,8 @@ import { PrismaService } from '../database/prisma.service.js';
 const BCRYPT_COST = 10;
 
 type DeviceViewInput = {
+  receiverHealth?: unknown;
+  screenLocked?: boolean;
   id: string;
   name: string;
   status: 'ACTIVE' | 'DISABLED';
@@ -137,7 +139,7 @@ export class AdminWechatBotService {
   async listObservedGroups(deviceId: string) {
     await this.requireDevice(deviceId);
     const groups = await this.prisma.wechatObservedGroup.findMany({
-      where: { deviceId },
+      where: { deviceId, available: true },
       select: {
         id: true,
         deviceId: true,
@@ -166,7 +168,7 @@ export class AdminWechatBotService {
         orderBy: [{ name: 'asc' }, { id: 'asc' }]
       }),
       this.prisma.wechatObservedGroup.findMany({
-        where: { device: { status: 'ACTIVE' } },
+        where: { available: true, device: { status: 'ACTIVE' } },
         select: { id: true, deviceId: true, wechatGroupId: true, displayName: true, lastObservedAt: true },
         orderBy: [{ displayName: 'asc' }, { id: 'asc' }]
       }),
@@ -192,7 +194,7 @@ export class AdminWechatBotService {
       where: { id: input.observedGroupId },
       include: { device: { select: { status: true } } }
     });
-    if (!observed || observed.deviceId !== input.deviceId || observed.device.status !== 'ACTIVE') {
+    if (!observed || observed.available === false || observed.deviceId !== input.deviceId || observed.device.status !== 'ACTIVE') {
       throw new BadRequestException({ code: 'WECHAT_GROUP_NOT_AVAILABLE', message: '微信群或机器人设备不可用' });
     }
     const existing = await this.prisma.wechatGroupBinding.findUnique({
@@ -338,6 +340,8 @@ export class AdminWechatBotService {
       name: true,
       status: true,
       loginStatus: true,
+      receiverHealth: true,
+      screenLocked: true,
       circuitStatus: true,
       circuitReason: true,
       lastHeartbeatAt: true,
@@ -354,6 +358,8 @@ export class AdminWechatBotService {
       name: device.name,
       status: device.status,
       loginStatus: device.loginStatus,
+      receiverHealth: device.receiverHealth ?? null,
+      screenLocked: device.screenLocked ?? false,
       circuitStatus: device.circuitStatus,
       circuitReason: device.circuitReason,
       lastHeartbeatAt: device.lastHeartbeatAt?.toISOString() ?? null,

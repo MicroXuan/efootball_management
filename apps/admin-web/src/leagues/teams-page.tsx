@@ -1,3 +1,4 @@
+import { useTeamWechatStatus } from './team-wechat-status';
 import { Alert, Button, Card, Empty, Form, Input, InputNumber, Space, Spin, Table, Tabs, Tag } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
@@ -34,6 +35,7 @@ export function TeamsPage({ api = adminApi }: { api?: AdminApi }) {
   const [submitting, setSubmitting] = useState(false);
   const [filterKeyword, setFilterKeyword] = useState('');
   const [status, setStatus] = useState<'ACTIVE' | 'ARCHIVED'>('ACTIVE');
+  const wechat = useTeamWechatStatus(api, leagueId, status === 'ACTIVE');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(10);
   const [form] = Form.useForm<CreateFields>();
@@ -71,7 +73,7 @@ export function TeamsPage({ api = adminApi }: { api?: AdminApi }) {
           salaryCapMinor: values.salaryCapMinor
         }
       });
-      mutationKey.reset(); form.resetFields(); setOwner(null); await load();
+      mutationKey.reset(); form.resetFields(); setOwner(null); wechat.refresh(); await load();
     } catch (error) {
       setMutationError(error instanceof ApiError && error.code === 'LEAGUE_TEAM_NUMBER_ALREADY_EXISTS'
         ? '球队编号已被占用，请选择其他编号'
@@ -86,6 +88,7 @@ export function TeamsPage({ api = adminApi }: { api?: AdminApi }) {
   };
 
   return <div className="page-grid page-grid--teams">
+    {wechat.dialog}
     <Card title="联赛球队" className="data-card">
       <Tabs activeKey={status} onChange={(key) => { setFilterKeyword(''); setPage(1); setStatus(key as 'ACTIVE' | 'ARCHIVED'); }} items={[
         { key: 'ACTIVE', label: '现役球队' },
@@ -102,7 +105,7 @@ export function TeamsPage({ api = adminApi }: { api?: AdminApi }) {
         style={{ marginBottom: 20 }}
       /> : null}
       {!loading && teams.length > 0 && filteredTeams.length === 0 ? <Empty description="没有符合筛选条件的球队" /> : null}
-      {!loading && filteredTeams.length ? <Table rowKey="id" pagination={{
+      {!loading && filteredTeams.length ? <Table scroll={{ x: 850 }} rowKey="id" pagination={{
         current: page,
         pageSize,
         showSizeChanger: true,
@@ -121,6 +124,7 @@ export function TeamsPage({ api = adminApi }: { api?: AdminApi }) {
           </Link>
         </div> },
         { title: '负责人', render: (_, row) => row.ownerDisplayName ? `${row.ownerDisplayName} · ${row.ownerPublicUserNo}` : row.ownerPublicUserNo },
+        ...(status === 'ACTIVE' ? [{ title: '微信机器人', render: (_: unknown, row: LeagueTeamSummary) => wechat.badge(row) }] : []),
         { title: '阵容', render: (_, row) => `${row.activePlayerCount}/25` },
         { title: '工资帽', render: (_, row) => row.salaryCapConfirmed
           ? `${row.salaryTotalMinor} / ${row.salaryCapMinor}`
