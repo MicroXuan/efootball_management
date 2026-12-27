@@ -1,3 +1,4 @@
+import { observeAdminCandidate } from './wechat-admin-candidate.js';
 import { normalizeWechatCommand, commandHelp, SCORE_HELP, TRANSFER_HELP, syntaxHint, confirmationInstructions } from './wechat-command-ux.js';
 import { WechatPrivateManagementService, MANAGEMENT_HELP } from './wechat-private-management.service.js';
 import { randomBytes } from 'node:crypto';
@@ -35,10 +36,7 @@ export class WechatPrivateScoreService {
         const device = await tx.wechatBotDevice.findUnique({ where: { id: inbound.deviceId } });
         if (device?.status !== 'ACTIVE') return fail('机器人设备已停用。');
         const text = normalizeWechatCommand(inbound.commandText ?? '');
-        if (text === '帮助') {
-          await tx.wechatAdminContact.upsert({ where: { deviceId_wechatContactId: { deviceId: inbound.deviceId, wechatContactId: inbound.senderId } },
-            create: { deviceId: inbound.deviceId, wechatContactId: inbound.senderId }, update: { lastObservedAt: new Date() } });
-        }
+        if (text === '帮助') await observeAdminCandidate(tx, inbound.deviceId, inbound.senderId);
         const contact = await tx.wechatAdminContact.findUnique({ where: { deviceId_wechatContactId: { deviceId: inbound.deviceId, wechatContactId: inbound.senderId } } });
         if (!contact?.adminId) {
           if (text === '帮助' && device.wechatVersion?.startsWith('agent-wechat/')) {

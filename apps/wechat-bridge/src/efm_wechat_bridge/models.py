@@ -43,7 +43,7 @@ class InboundEvent(AwareDateTimeModel):
     conversation_id: StableId
     sender_id: StableId
     sent_at: datetime
-    message_type: Literal["TEXT"] = "TEXT"
+    message_type: Literal["TEXT", "ADMIN_REQUEST"] = "TEXT"
     text: MessageText
     sequence: Annotated[str, Field(min_length=1, max_length=128)] | None = None
 

@@ -2755,6 +2755,16 @@ describe('WeChat bot contracts', () => {
     }));
   });
 
+  it('allows silent registration only for exact private help from the conversation owner', () => {
+    const message = { messageId: '123', messageType: 'ADMIN_REQUEST', conversationType: 'PRIVATE',
+      conversationId: 'wxid_new', senderId: 'wxid_new', text: '帮助', sentAt: now };
+    assert.deepEqual(WechatInboundBatchSchema.parse({ messages: [message] }).messages, [message]);
+    for (const change of [{ conversationType: 'GROUP' }, { senderId: 'other' }, { text: '体验 帮助' },
+      { text: '确认 123456abcdef' }, { text: '当前设置' }, { senderId: 'g@chatroom', conversationId: 'g@chatroom' }]) {
+      assert.throws(() => WechatInboundBatchSchema.parse({ messages: [{ ...message, ...change }] }));
+    }
+  });
+
   it('rejects non-text inbound payloads', () => {
     const message = {
       messageId: 'message-1',

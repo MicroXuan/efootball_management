@@ -14,11 +14,15 @@ INACTIVE_REPLY = "管理员私聊\n管理员账号已停用。"
 
 
 class PrivateAdmins:
-    def __init__(self, own_id: str, *, route: str, default_route: str, clock=time.monotonic):
+    def __init__(self, own_id: str, *, route: str, default_route: str,
+                 shared_requests: bool = False, clock=time.monotonic):
         if route not in ("staging", "production") or default_route not in ("staging", "production"):
             raise ValueError("INVALID_ADMIN_ROUTE")
         self.route = route
         self.default_route = default_route
+        self._shared_requests = shared_requests
+        self._silent_supported = False
+        self._silent_requests: dict[str, tuple[str, float]] = {}
         self._clock = clock
         self._own = own_id
         self._snapshot: tuple[float, dict[str, datetime]] = (0, {})
@@ -28,7 +32,8 @@ class PrivateAdmins:
         return (isinstance(sender, str) and sender not in (self._own, ".", "..")
                 and bool(re.fullmatch(r"[a-zA-Z0-9_.:-]{1,256}", sender)))
 
-    def sync(self, contacts: object) -> None:
+    def sync(self, contacts: object, *, supports_silent: bool = False) -> None:
+        self._silent_supported = supports_silent is True
         # Replace atomically. A missing or invalid field revokes dynamic access without
         # affecting the configured groups or users of the older private routing mode.
         records = {}
@@ -73,15 +78,30 @@ class PrivateAdmins:
             return text
         if text != "帮助" or self._clock() >= self._snapshot[0]:
             return None
+        return "帮助" if self._remember(self._applications, sender, message_id) else None
+
+    def _remember(self, requests: dict[str, tuple[str, float]], sender: str, message_id: str) -> bool:
         now = self._clock()
-        self._applications = {k: v for k, v in self._applications.items() if now - v[1] < 90}
-        prior = self._applications.get(sender)
+        for key, (_, started) in list(requests.items()):
+            if now - started >= 90:
+                del requests[key]
+        prior = requests.get(sender)
         if prior and prior[0] == message_id:
-            return "帮助"
-        if (prior and now - prior[1] < 30) or len(self._applications) >= 100:
-            return None
-        self._applications[sender] = (message_id, now)
-        return "帮助"
+            return True
+        if (prior and now - prior[1] < 30) or len(requests) >= 100:
+            return False
+        requests[sender] = (message_id, now)
+        return True
+
+    def can_register_silently(self, sender: str, body: str) -> bool:
+        # A silent copy never opens a reply window or authorizes a command.
+        expires, grants = self._snapshot
+        return (self._shared_requests and self._silent_supported and self._clock() < expires
+                and body == "帮助" and self.eligible(sender) and sender not in grants)
+
+    def register_silently(self, sender: str, message_id: str, body: str) -> bool:
+        return (self.can_register_silently(sender, body)
+                and self._remember(self._silent_requests, sender, message_id))
 
     def allow_pending(self, sender: str, message_id: str, text: str, stamp: datetime) -> bool:
         if text.startswith(("绑定", "正式", "体验")):

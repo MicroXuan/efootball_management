@@ -1,3 +1,4 @@
+import { observeAdminCandidate } from './wechat-admin-candidate.js';
 import { normalizeWechatCommand, GROUP_COMMAND_CANDIDATE, PRIVATE_COMMAND_CANDIDATE } from './wechat-command-ux.js';
 import { WECHAT_BOT_CONFIG, type WechatBotRuntimeConfig } from './wechat-bot.config.js';
 import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
@@ -109,7 +110,7 @@ export class WechatBridgeService {
       orderBy: [{ wechatGroupId: 'asc' }]
     });
     const privateContacts = this.config?.privateScoreEnabled ? await this.prisma.wechatInboundMessage.findMany({
-      where: { deviceId, conversationType: 'PRIVATE', receivedAt: { gte: new Date(now.getTime() - 24 * 3600_000) } },
+      where: { deviceId, conversationType: 'PRIVATE', messageType: 'TEXT', receivedAt: { gte: new Date(now.getTime() - 24 * 3600_000) } },
       select: { conversationId: true }, distinct: ['conversationId'], orderBy: { receivedAt: 'desc' }, take: 100
     }) : null;
     // Recent private conversations are reply destinations, never proof of admin authority.
@@ -119,10 +120,32 @@ export class WechatBridgeService {
         select: { wechatContactId: true, boundAt: true }
       }) : null;
     return { acceptedAt: now.toISOString(), enabledGroups,
-      ...(privateAdmins ? { privateAdminContacts: privateAdmins.map(({ wechatContactId, boundAt }) =>
+      ...(privateAdmins ? { supportsSilentAdminRequest: true as const, privateAdminContacts: privateAdmins.map(({ wechatContactId, boundAt }) =>
         ({ wechatContactId, boundAt: boundAt!.toISOString() })) } : {}),
       ...(privateContacts ? { privateReplyContactIds: privateContacts.map((c) => c.conversationId) } : {}) };
 
+  }
+
+  private async registerSilently(deviceId: string, message: WechatInboundBatch['messages'][number]) {
+    if (!this.config?.privateScoreEnabled || message.conversationType !== 'PRIVATE'
+      || message.conversationId !== message.senderId || message.text !== '帮助') return null;
+    return this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM wechat_bot_devices WHERE id = ${deviceId} FOR UPDATE`;
+      const device = await tx.wechatBotDevice.findUnique({ where: { id: deviceId } });
+      if (device?.status !== 'ACTIVE' || !device.wechatVersion?.startsWith('agent-wechat/')
+        || !device.wechatAccountId || device.wechatAccountId === message.senderId) return null;
+      // Record the deduplication key and candidate together. Never create a routable command.
+      const receipt = await tx.wechatInboundMessage.create({
+        data: {
+          deviceId, messageId: message.messageId, senderId: message.senderId, conversationId: message.senderId,
+          conversationType: 'PRIVATE', wechatSentAt: new Date(message.sentAt), messageType: 'ADMIN_REQUEST',
+          processingStatus: 'PROCESSED', resultCode: 'ADMIN_REQUEST_REGISTERED', processedAt: new Date()
+        },
+        select: { id: true, resultCode: true }
+      });
+      await observeAdminCandidate(tx, deviceId, message.senderId);
+      return receipt;
+    });
   }
 
   async acceptBatch(deviceId: string, input: WechatInboundBatch): Promise<WechatInboundBatchResult> {
@@ -163,6 +186,12 @@ export class WechatBridgeService {
       }
 
       try {
+        if (message.messageType === 'ADMIN_REQUEST') {
+          const receipt = await this.registerSilently(deviceId, message);
+          results.push({ messageId: message.messageId, status: receipt ? 'ACCEPTED' : 'IGNORED',
+            inboundId: receipt?.id ?? null, resultCode: receipt?.resultCode ?? 'IGNORED' });
+          continue;
+        }
         const row = await this.prisma.wechatInboundMessage.create({
           data: {
             deviceId,
