@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Headers, Inject, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import {
   CreateLeagueSeasonRequestSchema,
@@ -26,6 +27,7 @@ export class AdminLeagueSeasonsController {
     @Inject(AdminLeagueSeasonsService) private readonly seasons: AdminLeagueSeasonsService
   ) {}
 
+  @AllowWorkbench()
   @Get()
   list(
     @CurrentAdmin() admin: CurrentAdminIdentity,

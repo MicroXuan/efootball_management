@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Headers, Inject, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import {
   CancelPlayerAuctionBatchRequestSchema,
@@ -47,6 +48,7 @@ export class AdminPlayerAuctionsController {
     return this.shareCodes.create(batchId);
   }
 
+  @AllowWorkbench()
   @Get()
   list(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -55,6 +57,7 @@ export class AdminPlayerAuctionsController {
     return this.service.list(admin.id, leagueId);
   }
 
+  @AllowWorkbench()
   @Get(':batchId')
   detail(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -107,6 +110,7 @@ export class AdminPlayerAuctionsController {
     return this.service.prepare(admin.id, leagueId, batchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post(':batchId/start')
   start(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -118,6 +122,7 @@ export class AdminPlayerAuctionsController {
     return this.service.start(admin.id, leagueId, batchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post(':batchId/pause')
   pause(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -129,6 +134,7 @@ export class AdminPlayerAuctionsController {
     return this.service.pause(admin.id, leagueId, batchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post(':batchId/resume')
   resume(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -140,6 +146,7 @@ export class AdminPlayerAuctionsController {
     return this.service.resume(admin.id, leagueId, batchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post(':batchId/recover')
   recover(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -151,6 +158,7 @@ export class AdminPlayerAuctionsController {
     return this.service.recover(admin.id, leagueId, batchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post(':batchId/cancel')
   cancel(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -162,6 +170,7 @@ export class AdminPlayerAuctionsController {
     return this.service.cancel(admin.id, leagueId, batchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post(':batchId/lots/:lotId/review')
   review(
     @CurrentAdmin() admin: CurrentAdminIdentity,

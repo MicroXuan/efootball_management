@@ -17,7 +17,7 @@ let definition: PageDef
 let instance: PageDef
 beforeAll(async () => {
   vi.stubGlobal('Page', (page: PageDef) => { definition = page })
-  vi.stubGlobal('wx', { setClipboardData: vi.fn() })
+  vi.stubGlobal('wx', { setClipboardData: vi.fn(), login: vi.fn(({ success }) => success({ code: 'wx-proof' })) })
   await import('./index')
 })
 beforeEach(() => {
@@ -99,4 +99,27 @@ it('does not show a protected URL to logged out users or after network failures'
   expect(request).toHaveBeenCalledTimes(1)
   instance.copyLink()
   expect(wx.setClipboardData).not.toHaveBeenCalled()
+})
+
+it('exchanges a fresh wx.login proof only for opted-in users and never copies the ticket', async () => {
+  const ready = { available: true, webViewReady: true, sso: true }
+  const ticket = 'a'.repeat(43)
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce(ready)
+    .mockResolvedValueOnce({ ticket }).mockResolvedValueOnce(ready)
+  await instance.checkAccess()
+  expect(request).toHaveBeenNthCalledWith(2, { path: '/me/workbench/ticket', method: 'POST', data: { code: 'wx-proof' } })
+  expect(instance.data.src).toBe(workbenchUrl + '?from=mini#wb=' + ticket)
+  await instance.checkAccess()
+  expect(wx.login).toHaveBeenCalledTimes(1)
+  expect(instance.data.src).toBe(workbenchUrl + '?from=mini#wb=' + ticket)
+  instance.onWebError()
+  instance.copyLink()
+  expect(wx.setClipboardData).toHaveBeenCalledWith(expect.objectContaining({ data: workbenchUrl }))
+})
+
+it('fails closed on a malformed ticket and never opens a cached administrator session', async () => {
+  vi.spyOn(api, 'request').mockResolvedValueOnce({ available: true, webViewReady: true, sso: true })
+    .mockResolvedValueOnce({ ticket: 'wrong#redirect' })
+  await instance.checkAccess()
+  expect(instance.data).toEqual({ state: 'error', src: '', busy: false })
 })

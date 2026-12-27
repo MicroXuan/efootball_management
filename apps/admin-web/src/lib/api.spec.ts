@@ -220,3 +220,49 @@ describe('AdminApiClient', () => {
     }));
   });
 });
+
+describe('workbench handoff', () => {
+  const url = '/mobile?from=mini#wb=' + 'a'.repeat(43);
+  beforeEach(() => {
+    window.history.replaceState(null, '', url);
+    sessionStorage.setItem('efm.admin.refresh', 'other-browser-session');
+    localStorage.setItem('efm.admin.mobile-account', 'unrelated');
+  });
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  it('clears the fragment, redeems once on double mount and never persists or refreshes a scoped token', async () => {
+    const identity = { admin: auth('a','b').admin, platformAdmin: true, leagueGrants: [] };
+    const fetcher = vi.fn().mockResolvedValueOnce(ok({ accessToken: 'workbench-only' }))
+      .mockResolvedValueOnce(ok(identity)).mockResolvedValueOnce(ok({}, 401));
+    const client = new AdminApiClient({ fetcher });
+    expect(location.hash).toBe('');
+    expect(client.workbenchOnly).toBe(true);
+    expect(await Promise.all([client.restore(),client.restore()])).toEqual([identity,identity]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenNthCalledWith(1, '/v1/admin/auth/workbench/exchange', expect.objectContaining({
+      method: 'POST', credentials: 'omit', body: JSON.stringify({ ticket: 'a'.repeat(43) })
+    }));
+    expect(fetcher).toHaveBeenNthCalledWith(2, '/v1/admin/auth/me', expect.objectContaining({
+      headers: expect.objectContaining({ Authorization: 'Bearer workbench-only' })
+    }));
+    const expired = vi.fn();
+    client.onSessionExpired(expired);
+    await expect(client.request('/v1/admin/platform/leagues', { schema: z.unknown() })).rejects.toMatchObject({ status: 401 });
+    expect(expired).toHaveBeenCalledOnce();
+    expect(await client.restore()).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(sessionStorage.getItem('efm.admin.refresh')).toBe('other-browser-session');
+    expect(localStorage.getItem('efm.admin.mobile-account')).toBe('unrelated');
+  });
+
+  it('never restores a browser identity on a stale or stripped ticket', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(ok({},401));
+    expect(await new AdminApiClient({ fetcher }).restore()).toBeNull();
+    expect(await new AdminApiClient({ fetcher }).restore()).toBeNull();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});

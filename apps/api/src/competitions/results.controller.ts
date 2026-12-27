@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Headers, HttpCode, Inject, Param, Post, UseGuards } from '@nestjs/common';
 import {
   AdminMatchAdvancementRequestSchema,
@@ -38,6 +39,7 @@ export class ResultsController {
     return this.results.recordByManager(user.id, id, matchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post('admin/leagues/:leagueId/competitions/:id/matches/:matchId/results')
   @HttpCode(200)
   @UseGuards(AdminAuthGuard, AdminScopeGuard)
@@ -52,6 +54,7 @@ export class ResultsController {
     return this.results.recordByLeagueAdmin(admin.id, leagueId, id, matchId, body, this.key(key));
   }
 
+  @AllowWorkbench()
   @Post('admin/leagues/:leagueId/competitions/:id/matches/:matchId/advancement')
   @HttpCode(200)
   @UseGuards(AdminAuthGuard, AdminScopeGuard)

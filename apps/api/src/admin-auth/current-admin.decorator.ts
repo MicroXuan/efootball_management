@@ -5,6 +5,7 @@ import type { AdminRole } from '../generated/prisma/enums.js';
 export type CurrentAdminIdentity = {
   id: string;
   status: 'ACTIVE';
+  workbenchSessionId?: string;
   platformRole: AdminRole | null;
 };
 

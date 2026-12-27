@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Headers, Inject, Param, Patch, Post, UseGuards } from '@nestjs/common';
 import {
   CreateLeagueRequestSchema,
@@ -22,6 +23,7 @@ import { AdminUserLookupService } from './admin-user-lookup.service.js';
 export class AdminLeaguesController {
   constructor(@Inject(AdminLeaguesService) private readonly leagues: AdminLeaguesService) {}
 
+  @AllowWorkbench()
   @Get()
   list() {
     return this.leagues.list();

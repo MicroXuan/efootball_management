@@ -6,6 +6,13 @@ export const WorkbenchUserSchema = z.object({
   id: ResourceIdSchema, publicUserNo: z.string().regex(/^\d{6}$/), displayName: z.string()
 });
 export const WorkbenchUsersSchema = z.object({ items: z.array(WorkbenchUserSchema) });
+export const WorkbenchSsoRequestSchema = z.object({
+  expectedVersion: ExpectedVersionSchema,
+  userId: ResourceIdSchema,
+  enabled: z.boolean(),
+  password: z.string().min(1).max(128).optional()
+}).strict().refine(input => !input.enabled || !!input.password);
+
 export const WorkbenchLinkRequestSchema = z.object({
   expectedVersion: ExpectedVersionSchema,
   userId: ResourceIdSchema.nullable()
@@ -19,6 +26,7 @@ export const AdminRoleSchema = z.enum(['PLATFORM_ADMIN', 'LEAGUE_MANAGER']);
 export const AdminAccountSummarySchema = z.object({
   id: ResourceIdSchema,
   username: z.string().min(1),
+  workbenchSso: z.boolean().optional(),
   workbenchUser: WorkbenchUserSchema.nullable().optional(),
   displayName: z.string().min(1),
   status: AdminStatusSchema,

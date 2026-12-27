@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Inject, Param, Post, Query, UseGuards } from '@nestjs/common';
 import {
   AcquirePlayerRequestSchema,
@@ -57,6 +58,7 @@ export class AdminRostersController {
     return this.salaryRecalculation.previewLeague(leagueId, seasonId, query.salaryRuleVersionId, admin.id);
   }
 
+  @AllowWorkbench()
   @Get('leagues/:leagueId/teams/:teamId/roster')
   roster(
     @Param('leagueId', new ZodValidationPipe(ResourceIdSchema)) leagueId: string,
@@ -98,6 +100,7 @@ export class AdminRostersController {
     return this.rosterTransactions.release(body, admin.id);
   }
 
+  @AllowWorkbench()
   @Post('transfers/preview')
   previewTransfer(
     @CurrentAdmin() admin: CurrentAdminIdentity,
@@ -106,6 +109,7 @@ export class AdminRostersController {
     return this.rosterTransactions.previewTransfer(body, admin.id);
   }
 
+  @AllowWorkbench()
   @Post('transfers')
   transfer(
     @CurrentAdmin() admin: CurrentAdminIdentity,

@@ -1,3 +1,4 @@
+import { AllowWorkbench } from './workbench-access.js';
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, UseGuards } from '@nestjs/common';
 import type { AdminLoginRequest, AdminRefreshRequest } from '@efm/contracts';
 import {
@@ -46,6 +47,7 @@ export class AdminAuthController {
     return this.auth.logout(body.refreshToken);
   }
 
+  @AllowWorkbench()
   @Get('me')
   @UseGuards(AdminAuthGuard)
   me(@CurrentAdmin() admin: CurrentAdminIdentity) {

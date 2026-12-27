@@ -1,3 +1,4 @@
+import { ConfigService } from '@nestjs/config';
 import { randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
 import { config } from 'dotenv';
@@ -208,6 +209,91 @@ describe('league-scoped team API', () => {
     await change(2, null).expect(200);
     await profile(false);
     expect(await prisma.auditLog.count({ where: { actorAdminId: platformId, action: { startsWith: 'admin.workbench.' } } })).toBe(2);
+  });
+
+  it('requires individual approval and matching WeChat proof, limits and revokes the workbench session', async () => {
+    const server = app.getHttpServer();
+    const config = app.get(ConfigService);
+    const previous = config.get('WECHAT_MINIPROGRAM_ENV_VERSION');
+    config.set('WECHAT_MINIPROGRAM_ENV_VERSION', 'trial');
+    const password = 'platform-password-123';
+    const login = await request(server).post('/v1/admin/auth/login')
+      .send({ username: `team-platform-${suffix}`, password }).expect(200);
+    const auth = { Authorization: 'Bearer ' + login.body.accessToken };
+    const player = { Authorization: 'Bearer ' + playerToken };
+    const base = '/v1/admin/accounts/' + managerId;
+    const version = async () => (await prisma.adminAccount.findUniqueOrThrow({ where: { id: managerId } })).version;
+    const patch = (path: string, data: object, as = auth) => request(server).patch(base + path).set(as)
+      .set('Idempotency-Key', key()).send(data);
+    const issue = (code = 'test-code-league-team-' + suffix) =>
+      request(server).post('/v1/me/workbench/ticket').set(player).send({ code });
+    const exchange = (ticket: string, origin = 'https://admin-dev.aixiaoxuan.top') =>
+      request(server).post('/v1/admin/auth/workbench/exchange').set('Origin', origin).send({ ticket });
+    const me = (token: string) => request(server).get('/v1/admin/auth/me').set('Authorization', 'Bearer ' + token);
+    const enable = async () => {
+      await patch('/workbench-sso', { expectedVersion: await version(), userId: playerId, enabled: true, password }).expect(200);
+    };
+    await patch('/workbench-user', { expectedVersion: await version(), userId: playerId }).expect(200);
+    await issue().expect(403);
+    const grant = { expectedVersion: await version(), userId: playerId, enabled: true, password };
+    await patch('/workbench-sso', grant, adminAuth()).expect(403);
+    await patch('/workbench-sso', { ...grant, password: 'incorrect' }).expect(403);
+    await patch('/workbench-sso', { ...grant, userId: secondUserId }).expect(409);
+    await enable();
+    await patch('/workbench-sso', grant).expect(409);
+    await request(server).get('/v1/me/workbench?entry=custom').set(player).expect(200)
+      .expect(({ body }) => { expect(body.sso).toBe(true); });
+    await issue('test-code-not-the-user').expect(403);
+    const expired = (await issue().expect(200)).body.ticket;
+    await prisma.adminWorkbenchLink.update({ where: { adminId: managerId }, data: { ticketExpiresAt: new Date(0) } });
+    await exchange(expired).expect(401);
+    const issued = await issue().expect(200);
+    const ticket = issued.body.ticket as string;
+    expect(issued.headers['cache-control']).toContain('no-store');
+    await exchange(ticket, 'https://example.org').expect(403);
+    const pair = await Promise.all([exchange(ticket), exchange(ticket)]);
+    expect(pair.map(r => r.status).sort()).toEqual([200, 401]);
+    const body = pair.find(r => r.status === 200)!.body;
+    expect(Object.keys(body)).toEqual(['accessToken']);
+    const token = body.accessToken as string;
+    const scoped = { Authorization: 'Bearer ' + token };
+    expect((await me(token).expect(200)).body.admin.id).toBe(managerId);
+    await request(server).get('/v1/admin/accounts').set(scoped).expect(403);
+    await request(server).get('/v1/me').set(scoped).expect(401);
+    await request(server).get('/v1/admin/leagues/' + leagueIds[0] + '/teams').set(scoped).expect(200);
+    await request(server).get('/v1/admin/leagues/' + leagueIds[1] + '/teams').set(scoped).expect(403);
+    const pending = (await issue().expect(200)).body.ticket;
+    await patch('/workbench-sso', { expectedVersion: await version(), userId: playerId, enabled: false }).expect(200);
+    await me(token).expect(401);
+    await exchange(pending).expect(401);
+    await enable();
+    await me(token).expect(401);
+    const signIn = async () => (await exchange((await issue().expect(200)).body.ticket).expect(200)).body.accessToken;
+    const next = await signIn();
+    await request(server).post('/v1/admin/auth/workbench/logout').set('Authorization', 'Bearer ' + next).expect(200);
+    await me(next).expect(401);
+    const disabled = await signIn();
+    await patch('', { expectedVersion: await version(), status: 'DISABLED' }).expect(200);
+    await me(disabled).expect(401);
+    await patch('', { expectedVersion: await version(), status: 'ACTIVE' }).expect(200);
+    await issue().expect(403);
+    await enable();
+    const beforeRevoke = await signIn();
+    const role = await prisma.adminLeagueRole.findFirstOrThrow({ where: { adminId: managerId, leagueId: leagueIds[0]! } });
+    await request(server).delete(base + '/league-grants/' + role.id).set(auth).set('Idempotency-Key', key())
+      .send({ expectedVersion: role.version }).expect(200);
+    await me(beforeRevoke).expect(401);
+    await prisma.adminLeagueRole.update({ where: { id: role.id }, data: { revokedAt: null } });
+    await issue().expect(403);
+    await enable();
+    const last = await signIn();
+    config.set('WECHAT_MINIPROGRAM_ENV_VERSION', 'release');
+    await issue().expect(403);
+    await me(last).expect(401);
+    config.set('WECHAT_MINIPROGRAM_ENV_VERSION', 'trial');
+    await patch('/workbench-user', { expectedVersion: await version(), userId: null }).expect(200);
+    await me(last).expect(401);
+    config.set('WECHAT_MINIPROGRAM_ENV_VERSION', previous);
   });
 
   it('enforces manager scope and exposes independent user teams with immutable season snapshots', async () => {

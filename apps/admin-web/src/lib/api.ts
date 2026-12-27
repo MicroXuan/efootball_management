@@ -43,6 +43,7 @@ export class ApiError extends Error {
 }
 
 export interface AdminApi {
+  readonly workbenchOnly?: boolean;
   restore(): Promise<AdminMeResponse | null>;
   login(input: AdminLoginRequest, remember?: boolean): Promise<AdminMeResponse>;
   logout(): Promise<void>;
@@ -56,6 +57,9 @@ export class AdminApiClient implements AdminApi {
   private readonly fetcher: Fetcher;
   private readonly baseUrl: string;
   private accessToken: string | null = null;
+  readonly workbenchOnly: boolean;
+  private launchTicket: string | null = null;
+  private workbenchRestore?: Promise<AdminMeResponse | null>;
   private mobileId: string | null = null;
   private refreshInFlight: Promise<void> | null = null;
   private sessionGeneration = 0;
@@ -63,6 +67,13 @@ export class AdminApiClient implements AdminApi {
 
   constructor(options: { fetcher?: Fetcher; baseUrl?: string } = {}) {
     this.fetcher = options.fetcher ?? fetch.bind(globalThis);
+    // Strip the fragment before mounting React or loading any deferred views.
+    this.workbenchOnly = typeof window !== 'undefined' && window.location.pathname === '/mobile'
+      && new URLSearchParams(window.location.search).get('from') === 'mini';
+    if (this.workbenchOnly) {
+      this.launchTicket = /^#wb=([A-Za-z0-9_-]{43})$/.exec(window.location.hash)?.[1] ?? null;
+      window.history.replaceState(null, '', '/mobile?from=mini');
+    }
     this.baseUrl = options.baseUrl?.replace(/\/$/, '') ?? '';
   }
 
@@ -96,7 +107,31 @@ export class AdminApiClient implements AdminApi {
     }
   }
 
+  private async exchangeWorkbench(): Promise<AdminMeResponse | null> {
+    const ticket = this.launchTicket;
+    this.launchTicket = null;
+    if (!ticket) return null;
+    const generation = ++this.sessionGeneration;
+    try {
+      const result = await this.send('/v1/admin/auth/workbench/exchange', {
+        method: 'POST', credentials: 'omit', cache: 'no-store', skipAuth: true,
+        body: { ticket }, schema: z.object({ accessToken: z.string().min(1) })
+      }, false);
+      this.assertCurrentGeneration(generation);
+      this.accessToken = result.accessToken;
+      const me = await this.me();
+      this.assertCurrentGeneration(generation);
+      return me;
+    } catch {
+      if (generation === this.sessionGeneration) this.accessToken = null;
+      return null;
+    }
+  }
+
   async restore(): Promise<AdminMeResponse | null> {
+    // Strict Mode can run the mount effect twice. Never redeem a ticket twice or
+    // restore an unrelated password/cookie session when the exchange fails.
+    if (this.workbenchOnly) return this.workbenchRestore ??= this.exchangeWorkbench();
     if (!this.readRefreshToken()) this.mobileId = rememberedAccount();
     if (!this.readRefreshToken() && !this.mobileId) return null;
     const generation = this.sessionGeneration;
@@ -111,6 +146,14 @@ export class AdminApiClient implements AdminApi {
   }
 
   async logout(): Promise<void> {
+    if (this.workbenchOnly) {
+      const revoke = this.send('/v1/admin/auth/workbench/logout', {
+        method: 'POST', credentials: 'omit', schema: z.object({ ok: z.literal(true) })
+      }, false);
+      this.invalidateSession(false);
+      await revoke;
+      return;
+    }
     const refreshToken = this.readRefreshToken();
     const trusted = this.mobileId && this.mobileId === rememberedAccount();
     this.invalidateSession(false);
@@ -154,7 +197,9 @@ export class AdminApiClient implements AdminApi {
       cache: 'no-store'
     });
     let response = await run();
-    if (response.status === 401 && privateAdminRoute && (this.mobileId || this.readRefreshToken())) {
+    if (this.workbenchOnly && response.status === 401 && privateAdminRoute) {
+      this.invalidateSession(true);
+    } else if (response.status === 401 && privateAdminRoute && (this.mobileId || this.readRefreshToken())) {
       await this.refresh();
       response = await run();
     }
@@ -217,7 +262,9 @@ export class AdminApiClient implements AdminApi {
       headers,
       ...(body === undefined ? {} : { body: isMultipart ? body : JSON.stringify(body) })
     });
-    if (response.status === 401 && retryAfterRefresh && (this.mobileId || this.readRefreshToken())) {
+    if (this.workbenchOnly && response.status === 401 && retryAfterRefresh) {
+      this.invalidateSession(true);
+    } else if (response.status === 401 && retryAfterRefresh && (this.mobileId || this.readRefreshToken())) {
       await this.refresh();
       return this.send(path, options, false);
     }
@@ -267,6 +314,11 @@ export class AdminApiClient implements AdminApi {
   }
 
   private clearTokens(): void {
+    if (this.workbenchOnly) {
+      this.accessToken = null;
+      this.workbenchRestore = Promise.resolve(null);
+      return;
+    }
     if (this.mobileId && rememberedAccount() === this.mobileId) {
       try { localStorage.removeItem(MOBILE_HINT); } catch { /* storage disabled */ }
     }

@@ -1,4 +1,4 @@
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { AdminAuthResponse, AdminMeResponse } from '@efm/contracts';
 import { PrismaService } from '../database/prisma.service.js';
 import type { AdminTokenContext } from './admin-token.service.js';
@@ -22,7 +22,22 @@ export class AdminAuthService {
     password: string,
     context: AdminTokenContext
   ): Promise<AdminAuthResponse> {
-    const admin = await this.prisma.adminAccount.findUnique({ where: { username } });
+    const authenticated = await this.authenticate({ username }, password);
+    return this.tokens.issuePair(authenticated, context);
+  }
+
+  async confirmPassword(id: string, password: string) {
+    try {
+      await this.authenticate({ id }, password);
+    } catch (error) {
+      // This is step-up verification. A 401 would make the client refresh and submit the password twice.
+      if (error instanceof UnauthorizedException) throw new ForbiddenException(error.getResponse());
+      throw error;
+    }
+  }
+
+  private async authenticate(where: { id: string } | { username: string }, password: string) {
+    const admin = await this.prisma.adminAccount.findUnique({ where });
     const validPassword = await this.passwords.verify(
       password,
       admin?.passwordHash ?? DUMMY_PASSWORD_HASH
@@ -47,11 +62,10 @@ export class AdminAuthService {
       throw this.credentialsError();
     }
 
-    const authenticated = await this.prisma.adminAccount.update({
+    return this.prisma.adminAccount.update({
       where: { id: admin.id },
       data: { failedLoginCount: 0, lockedUntil: null, lastLoginAt: now }
     });
-    return this.tokens.issuePair(authenticated, context);
   }
 
   refresh(refreshToken: string, context: AdminTokenContext): Promise<AdminAuthResponse> {

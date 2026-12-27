@@ -105,3 +105,30 @@ it('requires an explicit user selection and separate confirmation to link and un
   await userEvent.click(screen.getByRole('button', { name: '确认解除' }));
   await waitFor(() => expect(writes[1]).toEqual({ userId: null, expectedVersion: 2 }));
 });
+
+it('requires the platform operator to confirm the numbered account and can revoke without unlinking', async () => {
+  const person = { id: league.id, displayName: '工作台用户', publicUserNo: '145678' };
+  let current = { ...account, workbenchUser: person, workbenchSso: false };
+  const writes: unknown[] = [];
+  const request = vi.fn(async (path: string, options?: { method?: string; body?: { enabled: boolean } }) => {
+    if (path === '/v1/admin/accounts') return { items: [current] };
+    if (path.endsWith('/workbench-sso') && options?.method === 'PATCH') {
+      writes.push(options.body);
+      current = { ...current, version: current.version + 1, workbenchSso: !!options.body?.enabled };
+      return { enabled: current.workbenchSso };
+    }
+    return { items: [] };
+  });
+  render(<AdminAccountsPage api={{ request } as unknown as AdminApi} />);
+  await userEvent.click(await screen.findByRole('button', { name: '开通免登录' }));
+  expect(screen.getByRole('dialog')).toHaveTextContent('145678');
+  expect(screen.getByRole('button', { name: '确认开通' })).toBeDisabled();
+  await userEvent.type(screen.getByLabelText('请输入你当前登录的平台管理员密码'), 'test-password');
+  await userEvent.click(screen.getByRole('button', { name: '确认开通' }));
+  await userEvent.click(await screen.findByRole('button', { name: '关闭免登录' }));
+  await userEvent.click(screen.getByRole('button', { name: '确认关闭' }));
+  await waitFor(() => expect(writes).toEqual([
+    { userId: person.id, expectedVersion: 1, enabled: true, password: 'test-password' },
+    { userId: person.id, expectedVersion: 2, enabled: false }
+  ]));
+});

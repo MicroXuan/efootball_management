@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Controller, Get, Header, Inject, Param, Query, StreamableFile, UseGuards } from '@nestjs/common';
 import { MobileActivitySchema, MobileOverviewSchema, MobilePlayerListSchema, MobilePlayerQuerySchema, ResourceIdSchema } from '@efm/contracts';
 import type { z } from 'zod';
@@ -19,6 +20,7 @@ const pending = { OR: [{ status: 'PENDING_REVIEW' as const }, { status: 'NO_BID'
 export class MobileWorkbenchController {
   constructor(@Inject(PrismaService) private readonly db: PrismaService, @Inject(OBJECT_STORAGE) private readonly storage: ObjectStorage) {}
 
+  @AllowWorkbench()
   @Get('players')
   @Header('Cache-Control', 'private, no-store')
   async players(@Param('leagueId', id) leagueId: string,
@@ -52,12 +54,14 @@ export class MobileWorkbenchController {
     });
   }
 
+  @AllowWorkbench()
   @Get('activity')
   @Header('Cache-Control', 'private, no-store')
   async activity(@Param('leagueId', id) leagueId: string) {
     return MobileActivitySchema.parse(await recentLeagueActivity(this.db, leagueId));
   }
 
+  @AllowWorkbench()
   @Get('overview')
   @Header('Cache-Control', 'private, no-store')
   async overview(@Param('leagueId', id) leagueId: string, @Query('seasonId', id) seasonId: string) {
@@ -102,6 +106,7 @@ export class MobileWorkbenchController {
   }
 
   // Expose only verified image bytes from an open dispute. Never return storage keys or uploader identities.
+  @AllowWorkbench()
   @Get('result-evidence/objects/:evidenceId')
   @Header('Cache-Control', 'private, no-store')
   @Header('X-Content-Type-Options', 'nosniff')

@@ -1,3 +1,6 @@
+import { AuthModule } from '../auth/auth.module.js';
+import { JwtAuthGuard } from '../common/auth/jwt-auth.guard.js';
+import { WorkbenchSsoController } from './workbench-sso.controller.js';
 import { MobileWorkbenchController } from './mobile-workbench.controller.js';
 import { Module } from '@nestjs/common';
 import { AdminAuthModule } from '../admin-auth/admin-auth.module.js';
@@ -24,8 +27,9 @@ import { AuditLogService } from './audit-log.service.js';
 import { StorageModule } from '../storage/storage.module.js';
 
 @Module({
-  imports: [AdminAuthModule, StorageModule],
+  imports: [AuthModule, AdminAuthModule, StorageModule],
   controllers: [
+    WorkbenchSsoController,
     MobileWorkbenchController,
     AdminAccountsController,
     AdminAuditController,
@@ -35,6 +39,7 @@ import { StorageModule } from '../storage/storage.module.js';
     AdminLeagueSeasonsController
   ],
   providers: [
+    JwtAuthGuard,
     AdminAccountsService,
     AdminAuthorizationService,
     AdminLeaguesService,

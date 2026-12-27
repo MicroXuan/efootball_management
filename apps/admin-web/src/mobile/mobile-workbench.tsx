@@ -69,7 +69,7 @@ export function MobileWorkbench({ api = adminApi }: { api?: AdminApi }) {
       : !leagues.data.length ? <Empty text="尚未分配联赛，请联系平台管理员。" />
       : !selected ? <Alert type="error" title="你没有此联赛的管理权限" />
       : <LeagueWorkspace key={selected.id} leagueId={selected.id} tab={validTab} api={api} help={help} />}
-    <footer className="mobile-account"><Link to="/">完整后台 ↗</Link><button onClick={() => void session.logout()}>退出登录</button></footer>
+    <footer className="mobile-account">{session.workbenchOnly ? <span>小程序免登录</span> : <Link to="/">完整后台 ↗</Link>}<button onClick={() => void session.logout()}>退出登录</button></footer>
     {selected && <nav className="mobile-bottom-nav" aria-label="手机工作台导航">{tabs.map(([value, label, title, icon]) => <Link key={value} aria-label={title} to={`/mobile/${selected.id}/${value}`} aria-current={validTab === value ? 'page' : undefined}><svg aria-hidden="true" viewBox="0 0 24 24"><path d={icon}/></svg>{label}</Link>)}</nav>}
   </main>;
 }

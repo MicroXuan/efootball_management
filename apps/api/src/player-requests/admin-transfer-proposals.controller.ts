@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Headers, Inject, Param, Post, UseGuards } from '@nestjs/common';
 import { ResourceIdSchema, ReviewTransferProposalSchema, type ReviewTransferProposal } from '@efm/contracts';
 import { AdminAuthGuard } from '../admin-auth/admin-auth.guard.js';
@@ -12,12 +13,14 @@ import { TransferReviewService } from './transfer-review.service.js';
 export class AdminTransferProposalsController {
   constructor(@Inject(TransferReviewService) private readonly proposals: TransferReviewService) {}
 
+  @AllowWorkbench()
   @Get()
   list(@CurrentAdmin() admin: CurrentAdminIdentity,
     @Param('leagueId', new ZodValidationPipe(ResourceIdSchema)) leagueId: string) {
     return this.proposals.list(admin.id, leagueId);
   }
 
+  @AllowWorkbench()
   @Post(':id/review')
   review(@CurrentAdmin() admin: CurrentAdminIdentity,
     @Param('leagueId', new ZodValidationPipe(ResourceIdSchema)) leagueId: string,

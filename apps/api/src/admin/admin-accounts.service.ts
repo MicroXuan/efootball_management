@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { eligibleWorkbench, clearWorkbenchAccess } from '../admin-auth/workbench-access.js';
 import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
 import type {
   CreateAdminAccountRequest,
@@ -24,12 +26,15 @@ export class AdminAccountsService {
     @Optional() @Inject(ADMIN_LOOKUP_RATE_LIMITER) private readonly limiter?: AdminLookupRateLimiter
   ) {}
 
-  async list() {
+  async list(includeSso = false) {
     const accounts = await this.prisma.adminAccount.findMany({
-      include: { workbenchLink: { select: { user: { select: { id: true, displayName: true, publicUserNo: true } } } } },
+      include: { workbenchLink: { select: { ssoGrantId: true, user: { select: { id: true, displayName: true, publicUserNo: true } } } } },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }]
     });
-    return { items: accounts.map(account => ({ ...this.account(account), workbenchUser: account.workbenchLink?.user ?? null })) };
+    return { items: accounts.map(account => ({
+      ...this.account(account), workbenchUser: account.workbenchLink?.user ?? null,
+      ...(includeSso && account.workbenchLink ? { workbenchSso: !!account.workbenchLink.ssoGrantId } : {})
+    })) };
   }
 
   async searchWorkbenchUsers(actor: string, q: string) {
@@ -74,6 +79,26 @@ export class AdminAccountsService {
       if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw conflict();
       throw err;
     }
+  }
+
+  setWorkbenchSso(actor: string, adminId: string,
+    input: { userId: string; expectedVersion: number; enabled: boolean }, key: string) {
+    return this.receipts.execute(actor, `admin.workbench.sso:${adminId}`, key, async tx => {
+      const { userId, enabled, expectedVersion } = input;
+      const changed = await tx.adminAccount.updateMany({
+        where: { id: adminId, version: expectedVersion },
+        data: { version: { increment: 1 } }
+      });
+      if (!changed.count) throw this.versionOrMissing();
+      const updated = await tx.adminWorkbenchLink.updateMany({
+        where: { adminId, userId, ...(enabled ? { ...eligibleWorkbench, ssoGrantId: null } : { ssoGrantId: { not: null } }) },
+        data: { ...clearWorkbenchAccess, ssoGrantId: enabled ? randomUUID() : null }
+      });
+      if (updated.count !== 1) throw new AdminError('WORKBENCH_LINK_CHANGED', 'Check link and grants', 409);
+      await this.audit.record(tx, { actorAdminId: actor, action: enabled ? 'admin.workbench.enable' : 'admin.workbench.disable',
+        resourceType: 'AdminAccount', resourceId: adminId, metadata: { userId } });
+      return { enabled };
+    }, input);
   }
 
   async listLeagueGrants(adminId: string) {
@@ -135,6 +160,7 @@ export class AdminAccountsService {
       });
       if (result.count !== 1) throw this.versionOrMissing();
       if (input.status === 'DISABLED') {
+        await transaction.adminWorkbenchLink.updateMany({ where: { adminId }, data: clearWorkbenchAccess });
         await transaction.adminSession.updateMany({
           where: { adminId, revokedAt: null },
           data: { revokedAt: new Date() }
@@ -173,6 +199,7 @@ export class AdminAccountsService {
         }
       });
       if (result.count !== 1) throw this.versionOrMissing();
+      await transaction.adminWorkbenchLink.updateMany({ where: { adminId }, data: clearWorkbenchAccess });
       await transaction.adminSession.updateMany({
         where: { adminId, revokedAt: null },
         data: { revokedAt: new Date() }
@@ -271,6 +298,10 @@ export class AdminAccountsService {
         data: { revokedAt: new Date(), version: { increment: 1 } }
       });
       if (result.count !== 1) throw this.versionOrMissing();
+      await transaction.adminWorkbenchLink.updateMany({
+        where: { adminId, ssoGrantId: { not: null }, NOT: eligibleWorkbench },
+        data: clearWorkbenchAccess
+      });
       const revoked = await transaction.adminLeagueRole.findUniqueOrThrow({ where: { id: grantId } });
       await this.audit.record(transaction, {
         actorAdminId,

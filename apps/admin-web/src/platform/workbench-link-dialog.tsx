@@ -56,7 +56,7 @@ export function WorkbenchLinkDialog({ api, account, close, reload }: Props) {
       <Typography.Text>管理员账号　{account.username}</Typography.Text>
       {current ? <>
         <strong>{describe(current)}</strong>
-        <p>解除后，该用户刷新「我的」将不再看到管理工作台。原后台账号、登录会话和联赛权限保留。</p>
+        <p>解除后，该用户刷新「我的」将不再看到管理工作台。工作台免登录同步失效，原后台密码登录和联赛权限保留。</p>
       </> : <>
         <Input.Search aria-label="用户编号或昵称" placeholder="六位用户编号或昵称" enterButton="查找" value={q}
           maxLength={32} disabled={finding || saving || conflict} loading={finding} onSearch={() => void find()}
@@ -69,7 +69,7 @@ export function WorkbenchLinkDialog({ api, account, close, reload }: Props) {
           {results.length === 10 && <small>最多显示 10 人，请用用户编号精确查找。</small>}
         </Space> : <p>未找到可用用户，请核对「我的」页面中的用户编号。</p>)}
         <Alert type="info" title={selected ? '将关联 ' + describe(selected) : '请核对用户编号，避免同名误选'}
-          description="仅向有有效管理权限的账号显示小程序入口。进入工作台仍需后台登录，关联不会新增联赛权限。"/>
+          description="仅向有有效管理权限的账号显示小程序入口。关联不会开通免登录或新增联赛权限。"/>
       </>}
       {!!error && <Alert role="alert" type="error" title={error}/>}
     </Space>

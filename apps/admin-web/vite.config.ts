@@ -1,4 +1,4 @@
-import { defineConfig } from 'vitest/config';
+import { configDefaults, defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import { adminManualChunk } from './src/build/manual-chunks';
 
@@ -17,6 +17,8 @@ export default defineConfig({
     }
   },
   test: {
+    // Deployment checks use node:test and run separately from the browser tests.
+    exclude: [...configDefaults.exclude, 'scripts/staging-release.test.mjs'],
     globals: true,
     environment: 'jsdom',
     setupFiles: './src/test/setup.ts',

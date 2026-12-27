@@ -1,9 +1,10 @@
+import { WORKBENCH_ORIGIN } from '../admin-auth/workbench-access.js';
 import { Inject, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
 // Only the trial deployment is enabled. Never take a target URL from navigation parameters.
 const trialOrigins = {
-  custom: 'https://admin-dev.aixiaoxuan.top',
+  custom: WORKBENCH_ORIGIN,
   legacy: 'https://efm-admin-dev-cloud1-d0g1gwk2aefd9f1e8.webapps.tcloudbase.com'
 } as const;
 

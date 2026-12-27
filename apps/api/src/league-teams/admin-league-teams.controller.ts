@@ -1,3 +1,4 @@
+import { AllowWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Headers, Inject, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import {
   CreateLeagueTeamRequestSchema,
@@ -35,6 +36,7 @@ export class AdminLeagueTeamsController {
     @Inject(LeagueTeamShellsService) private readonly shells: LeagueTeamShellsService
   ) {}
 
+  @AllowWorkbench()
   @Get()
   list(
     @Param('leagueId', new ZodValidationPipe(ResourceIdSchema)) leagueId: string,

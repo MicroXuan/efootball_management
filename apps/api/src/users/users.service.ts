@@ -1,3 +1,4 @@
+import { eligibleWorkbench } from '../admin-auth/workbench-access.js';
 import { Inject, Injectable, InternalServerErrorException } from '@nestjs/common';
 import type { CurrentUserResponse, UpdateProfileRequest } from '@efm/contracts';
 import { PrismaService } from '../database/prisma.service.js';
@@ -6,15 +7,15 @@ import { PrismaService } from '../database/prisma.service.js';
 export class UsersService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
-  async canOpenWorkbench(userId: string) {
-    const link = await this.prisma.adminWorkbenchLink.findFirst({
-      where: { userId, user: { status: 'ACTIVE' }, admin: { status: 'ACTIVE', OR: [
-        { platformRole: 'PLATFORM_ADMIN' },
-        { leagueRoles: { some: { role: 'LEAGUE_MANAGER', revokedAt: null, league: { isDeleted: false } } } }
-      ] } },
-      select: { adminId: true }
+  async workbenchLink(userId: string) {
+    return this.prisma.adminWorkbenchLink.findFirst({
+      where: { userId, ...eligibleWorkbench },
+      select: { adminId: true, ssoGrantId: true }
     });
-    return !!link;
+  }
+
+  async canOpenWorkbench(userId: string) {
+    return !!await this.workbenchLink(userId);
   }
 
   async getCurrent(userId: string): Promise<CurrentUserResponse> {

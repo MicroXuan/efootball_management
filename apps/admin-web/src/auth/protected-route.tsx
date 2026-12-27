@@ -11,5 +11,8 @@ export function ProtectedRoute() {
   if (session.phase !== 'authenticated') {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
+  if (session.workbenchOnly && !/^\/mobile(?:\/|$)/.test(location.pathname)) {
+    return <Navigate to="/mobile" replace />;
+  }
   return <Outlet />;
 }

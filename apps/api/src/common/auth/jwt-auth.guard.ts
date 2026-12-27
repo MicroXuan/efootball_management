@@ -7,6 +7,7 @@ import type { CurrentUser } from './current-user.decorator.js';
 
 type JwtPayload = {
   sub?: string;
+  actor?: string;
 };
 
 type AuthenticatedRequest = {
@@ -39,7 +40,7 @@ export class JwtAuthGuard implements CanActivate {
       throw this.error('AUTH_REQUIRED', 'Access token is invalid');
     }
 
-    if (!payload.sub) throw this.error('AUTH_REQUIRED', 'Access token is invalid');
+    if (!payload.sub || payload.actor !== undefined) throw this.error('AUTH_REQUIRED', 'Access token is invalid');
     const user = await this.prisma.user.findUnique({
       where: { id: payload.sub },
       select: { id: true, status: true }

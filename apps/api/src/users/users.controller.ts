@@ -1,3 +1,5 @@
+import { ConfigService } from '@nestjs/config';
+import { trialWorkbench } from '../admin-auth/workbench-access.js';
 import { Body, Controller, Get, Header, Inject, Patch, Query, UseGuards } from '@nestjs/common';
 import type { UpdateProfileRequest } from '@efm/contracts';
 import { UpdateProfileRequestSchema } from '@efm/contracts';
@@ -12,6 +14,7 @@ import { UsersService } from './users.service.js';
 @UseGuards(JwtAuthGuard)
 export class UsersController {
   constructor(
+    @Inject(ConfigService) private readonly config: ConfigService,
     @Inject(UsersService) private readonly users: UsersService,
     @Inject(WorkbenchDomainService) private readonly domain: WorkbenchDomainService
   ) {}
@@ -19,8 +22,11 @@ export class UsersController {
   @Get('workbench')
   @Header('Cache-Control', 'private, no-store')
   async workbench(@CurrentUser() user: AuthenticatedUser, @Query('entry') entry?: string) {
-    const available = await this.users.canOpenWorkbench(user.id);
-    return { available, webViewReady: available && await this.domain.ready(entry === 'custom' ? 'custom' : 'legacy') };
+    const link = await this.users.workbenchLink(user.id);
+    const custom = entry === 'custom';
+    const webViewReady = !!link && await this.domain.ready(custom ? 'custom' : 'legacy');
+    return { available: !!link, webViewReady,
+      ...(custom && link?.ssoGrantId && trialWorkbench(this.config) ? { sso: true } : {}) };
   }
 
   @Get()

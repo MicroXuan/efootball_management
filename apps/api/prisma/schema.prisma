@@ -735,6 +735,11 @@ model PublicUserNumberSequence {
 }
 
 model AdminWorkbenchLink {
+  // An entry link alone never authorizes a passwordless login.
+  ssoGrantId      String?   @map("sso_grant_id") @db.Char(36)
+  ticketHash      String?   @unique(map: "workbench_ticket_hash") @map("ticket_hash") @db.Char(64)
+  ticketExpiresAt DateTime? @map("ticket_expires_at")
+  sessionId       String?   @map("session_id") @db.Char(36)
   adminId   String       @id @map("admin_id") @db.Char(36)
   userId    String       @unique(map: "admin_workbench_links_user_unique") @map("user_id") @db.Char(36)
   createdAt DateTime     @default(now()) @map("created_at")

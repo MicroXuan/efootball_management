@@ -1,3 +1,6 @@
+import { ConfigService } from '@nestjs/config';
+import { AdminAuthService } from '../admin-auth/admin-auth.service.js';
+import { trialWorkbench } from '../admin-auth/workbench-access.js';
 import {
   Body,
   Controller,
@@ -20,6 +23,7 @@ import {
   ResourceIdSchema,
   UpdateAdminAccountRequestSchema,
   WorkbenchLinkRequestSchema,
+  WorkbenchSsoRequestSchema,
   type CreateAdminAccountRequest,
   type CreateAdminLeagueGrantRequest,
   type ResetAdminPasswordRequest,
@@ -40,11 +44,15 @@ const RevokeGrantRequestSchema = z.object({ expectedVersion: ExpectedVersionSche
 @UseGuards(AdminAuthGuard, AdminScopeGuard)
 @PlatformAdminOnly()
 export class AdminAccountsController {
-  constructor(@Inject(AdminAccountsService) private readonly accounts: AdminAccountsService) {}
+  constructor(
+    @Inject(AdminAccountsService) private readonly accounts: AdminAccountsService,
+    @Inject(AdminAuthService) private readonly auth: AdminAuthService,
+    @Inject(ConfigService) private readonly config: ConfigService
+  ) {}
 
   @Get()
   list() {
-    return this.accounts.list();
+    return this.accounts.list(trialWorkbench(this.config));
   }
 
   @Get('workbench-users')
@@ -63,6 +71,21 @@ export class AdminAccountsController {
     @Body(new ZodValidationPipe(WorkbenchLinkRequestSchema)) body: z.infer<typeof WorkbenchLinkRequestSchema>
   ) {
     return this.accounts.setWorkbenchUser(admin.id, adminId, body, this.key(key));
+  }
+
+  @Patch(':adminId/workbench-sso')
+  async setWorkbenchSso(
+    @CurrentAdmin() admin: CurrentAdminIdentity,
+    @Param('adminId', new ZodValidationPipe(ResourceIdSchema)) adminId: string,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body(new ZodValidationPipe(WorkbenchSsoRequestSchema)) body: z.infer<typeof WorkbenchSsoRequestSchema>
+  ) {
+    if (!trialWorkbench(this.config)) throw new AdminError('WORKBENCH_UNAVAILABLE', 'Unavailable', 403);
+    const requestKey = this.key(key);
+    const { enabled, userId, expectedVersion } = body;
+    if (enabled) await this.auth.confirmPassword(admin.id, body.password!);
+    // Never persist the confirmation password, including in idempotency hashes.
+    return this.accounts.setWorkbenchSso(admin.id, adminId, { enabled, userId, expectedVersion }, requestKey);
   }
 
   @Post()

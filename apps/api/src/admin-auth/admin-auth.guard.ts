@@ -1,4 +1,5 @@
-import { Inject, Injectable, UnauthorizedException } from '@nestjs/common';
+import { eligibleSso, trialWorkbench, WORKBENCH_ACCESS } from './workbench-access.js';
+import { ForbiddenException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -8,6 +9,7 @@ import type { CurrentAdminIdentity } from './current-admin.decorator.js';
 type AdminJwtPayload = {
   sub?: string;
   actor?: string;
+  sid?: string;
 };
 
 type AdminAuthenticatedRequest = {
@@ -37,7 +39,19 @@ export class AdminAuthGuard implements CanActivate {
       throw this.error();
     }
 
-    if (!payload.sub || payload.actor !== 'ADMIN') throw this.error();
+    if (!payload.sub) throw this.error();
+    if (payload.actor === 'WORKBENCH') {
+      if (!payload.sid || !trialWorkbench(this.config)) throw this.error();
+      if (Reflect.getMetadata(WORKBENCH_ACCESS, context.getHandler()) !== true) throw new ForbiddenException();
+      const link = await this.prisma.adminWorkbenchLink.findFirst({
+        where: { ...eligibleSso(), adminId: payload.sub, sessionId: payload.sid },
+        select: { admin: { select: { id: true, platformRole: true } } }
+      });
+      if (!link) throw this.error();
+      request.admin = { ...link.admin, status: 'ACTIVE', workbenchSessionId: payload.sid };
+      return true;
+    }
+    if (payload.actor !== 'ADMIN') throw this.error();
     const admin = await this.prisma.adminAccount.findUnique({
       where: { id: payload.sub },
       select: { id: true, status: true, platformRole: true }

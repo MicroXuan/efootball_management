@@ -6,6 +6,7 @@ type SessionPhase = 'checking' | 'anonymous' | 'authenticated';
 
 type AdminSession = {
   phase: SessionPhase;
+  workbenchOnly: boolean;
   identity: AdminMeResponse | null;
   login(input: AdminLoginRequest, remember?: boolean): Promise<void>;
   logout(): Promise<void>;
@@ -46,6 +47,7 @@ export function AdminSessionProvider({
 
   const value = useMemo<AdminSession>(() => ({
     phase,
+    workbenchOnly: !!api.workbenchOnly,
     identity,
     async login(input, remember) {
       const loginOperation = ++operation.current;
@@ -65,6 +67,15 @@ export function AdminSessionProvider({
       }
     }
   }), [api, identity, phase]);
+
+  if (api.workbenchOnly && phase === 'anonymous') {
+    return <main className="session-loader" role="status">
+      <div><h2>请重新打开管理工作台</h2>
+        <p>请返回小程序「我的」，再次点击「管理工作台」。</p>
+        <p>如仍无法进入，请联系平台管理员核对免登录权限。</p>
+      </div>
+    </main>;
+  }
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
