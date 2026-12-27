@@ -35,7 +35,7 @@ function Teams({ api, leagueId, seasonId, retry }: Props & { retry(): void }) {
       <div className="mobile-card-list">{players.map(p => <article key={p.id} className="mobile-match-card mw-info">
         <strong>{p.playerName} · {p.maxOverall}</strong><div>{p.cardName} · 工资 {p.salaryMinor.toLocaleString()}</div>
         <small>球员卡 ID · {p.currentPlayerCardId}</small>
-        {roster.data?.operations.TRANSFER && <Link to={`/mobile/${leagueId}/transfers`} state={{ source: teamId, ownership: p.id, seasonId }}>办理转会 →</Link>}
+        {roster.data?.operations.TRANSFER && <Link to={`/mobile/${leagueId}/transfers`} state={{ source: teamId, ownership: p.id, seasonId, version: p.version, cardId: p.currentPlayerCardId }}>办理转会 →</Link>}
       </article>)}</div></>}
   </> : <>
     <label>查找现役球队<input type="search" placeholder="队名、编号或负责人" value={query} onChange={e => setQuery(e.target.value)} /></label>

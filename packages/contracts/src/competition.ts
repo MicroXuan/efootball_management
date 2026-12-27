@@ -563,6 +563,7 @@ export const CompetitionDetailSchema = CompetitionSummarySchema.extend({
 });
 
 export const CompetitionParticipantSummarySchema = z.object({
+  teamShortName: z.string().nullable().optional(),
   id: ResourceIdSchema,
   displayName: z.string(),
   participantType: CompetitionParticipantTypeSchema,

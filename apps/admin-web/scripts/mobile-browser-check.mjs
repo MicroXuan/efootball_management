@@ -38,6 +38,16 @@ try {
       let data;
       if (path.endsWith('/auth/login') || path.endsWith('/auth/refresh')) data = { accessToken: 'mock-only', refreshToken: 'mock-only-token-'.repeat(3), expiresInSeconds: 3600, refreshExpiresInSeconds: 7200, admin };
       else if (path.endsWith('/auth/me')) data = { admin, platformAdmin: false, leagueGrants: [{ leagueId, leagueName: '非概念实况联赛', role: 'LEAGUE_MANAGER' }] };
+      else if (path.endsWith('/mobile/overview')) data = {
+        seasonId, asOf: '2026-10-27T13:00:00.000Z', disputes: [],
+        window: { name: '补充窗口', startsAt: timestamp, endsAt: '2026-10-27T16:00:00.000Z' },
+        auctions: [{ id: auction.id, name: auction.name, recovery: true, pending: [{ id: lots[0].id, name: lots[0].playerName, order: 1 }] }]
+      };
+      else if (path.endsWith('/mobile/activity')) data = { items: [{ id: id(88), at: timestamp, actor: admin.displayName,
+        title: '批准转会', subject: proposal.playerName, change: proposal.sourceTeamName + ' → ' + proposal.targetTeamName, reason: '双方确认' }] };
+      else if (path.endsWith('/mobile/players')) data = { items: [{ ownershipId: entry.id, teamId: entry.leagueTeamId, teamNumber: 7,
+        teamName: teams[0].name, playerName: entry.playerName, cardName: entry.cardName, cardId: entry.currentPlayerCardId,
+        externalId: 'TEST-' + entry.currentPlayerCardId, overall: entry.maxOverall, salaryMinor: entry.salaryMinor, version: entry.version }], nextCursor: null };
       else if (path.endsWith('/seasons')) data = { items: [season], nextCursor: null };
       else if (path === '/v1/competitions') data = { items: [competition], nextCursor: null };
       else if (path.endsWith('/matches')) data = [match];
@@ -86,13 +96,13 @@ try {
       const faults = await page.evaluate(() => {
         const bad = [];
         if (document.documentElement.scrollWidth > innerWidth + 1) bad.push('page overflow');
-        for (const element of document.querySelectorAll('.mobile-workbench button, .mobile-workbench input, .mobile-workbench select, .mobile-bottom-nav a, .mobile-modal input, .mobile-modal select, .mobile-modal textarea, .mobile-modal .ant-btn')) {
+        for (const element of document.querySelectorAll('.mw-home a, .mobile-workbench button, .mobile-workbench input, .mobile-workbench select, .mobile-bottom-nav a, .mobile-modal input, .mobile-modal select, .mobile-modal textarea, .mobile-modal .ant-btn')) {
           const r = element.getBoundingClientRect(); if (!r.width) continue;
           if (r.left < -1 || r.right > innerWidth + 1) bad.push(`viewport: ${element.textContent || element.getAttribute('aria-label')}`);
-          const parent = element.closest('.mobile-match-card, .mobile-transfer-card, .mobile-segments, .mobile-bottom-nav, .mobile-direct-transfer, .mobile-editor');
+          const parent = element.closest('.mobile-match-card, .mobile-transfer-card, .mobile-segments, .mobile-bottom-nav, .mobile-direct-transfer, .mobile-editor, .mw-panel, .mw-lookup, .mw-player, .mw-issues, .mw-home-shortcuts');
           if (parent) { const p = parent.getBoundingClientRect(); const style = getComputedStyle(parent); if (r.left < p.left + parseFloat(style.paddingLeft) - 1 || r.right > p.right - parseFloat(style.paddingRight) + 1) bad.push(`container: ${element.textContent}`); }
         }
-        for (const group of document.querySelectorAll('.mobile-segments, .mobile-bottom-nav, .mw-actions, .mobile-match-actions')) {
+        for (const group of document.querySelectorAll('.mobile-segments, .mobile-bottom-nav, .mw-actions, .mobile-match-actions, .mw-counters, .mw-home-shortcuts')) {
           for (const item of group.children) {
             if (item.scrollWidth > item.clientWidth + 1 || item.scrollHeight > item.clientHeight + 1) bad.push('clipped: ' + item.textContent);
           }
@@ -106,14 +116,18 @@ try {
     }
     await checkBounds('matches');
     await page.locator('.mw-fast').click();
-    await page.getByLabel('粘贴一场比分').fill('皇家马德里竞技联合队 1:3 上海海港超级足球俱乐部');
+    await page.getByLabel('批量粘贴比分').fill('21:30 小明：皇家马德里竞技联合队 1:3 上海海港超级足球俱乐部\n7号 3比1 8号\n7号 4:3 8号\n未识别消息');
     await page.getByRole('button', { name: '匹配比分' }).click();
+    await page.getByText(/重复 1 条 · 待核对 2 条/).waitFor();
+    await checkBounds('batch conflict');
+    await page.getByLabel('第2条选择场次和比分').selectOption('0');
     assert.equal(await page.getByLabel(teams[0].name + '进球数').inputValue(), '3');
     await page.getByRole('dialog').evaluate(async element => { await Promise.all(element.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {}))); });
     await checkBounds('quick scores');
     await page.screenshot({ path: output + '/quick-' + width + '.png', animations: 'disabled' });
     await page.getByRole('button', { name: /核对比分.*1/ }).click();
     await page.getByRole('button', { name: /确认提交.*1/ }).waitFor();
+    assert.ok(await page.getByText('未处理的 1 条消息不会提交。').isVisible());
     await checkBounds('quick preview');
     await page.locator('.ant-modal-close').click();
     await page.getByRole('dialog').waitFor({ state: 'hidden' });
@@ -186,9 +200,28 @@ try {
     await page.getByText('当前没有符合条件的转会申请。').waitFor();
     assert.equal(writes.length, 4); assert.equal(writes[3].body.expectedVersion, 2);
     await page.getByRole('link', { name: '工作台', exact: true }).click();
-    await page.getByText('此赛季已发布比赛均已有赛果。').waitFor();
+    await page.getByRole('button', { name: /待录比分/ }).click();
+    await page.getByText('当前没有到期待录的比赛。').waitFor();
+    await page.locator('.mw-history').getByText('批准转会').waitFor();
+    await page.getByText(/转会开放中/).waitFor();
+    await page.getByRole('button', { name: /拍卖审核/ }).click();
+    await page.locator('.mw-tasks .mw-row').waitFor();
     await checkBounds('home');
     await page.screenshot({ path: `${output}/home-${width}.png`, fullPage: true, animations: 'disabled' });
+    await page.locator('.mw-tasks .mw-row').click();
+    await page.getByRole('button', { name: '审核流拍' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: '待审核 1' }).getAttribute('aria-pressed'), 'true');
+    await page.getByRole('link', { name: '工作台', exact: true }).click();
+    await page.getByRole('link', { name: '快捷转会' }).click();
+    await page.getByLabel('全联赛球员搜索').fill('罗纳尔多');
+    await page.locator('.mw-player button').waitFor();
+    await checkBounds('player search');
+    await page.screenshot({ path: output + '/lookup-' + width + '.png', fullPage: true, animations: 'disabled' });
+    await page.locator('.mw-player button').click();
+    await page.waitForFunction((expected) => document.querySelector('select[aria-label="转会球员"]')?.value === expected, entry.id);
+    await page.locator('.ant-modal-close').click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.equal(writes.length, 4);
     await page.getByRole('link', { name: '快捷查询' }).click();
     await page.locator('.mw-row').first().click();
     await page.getByText(entry.currentPlayerCardId, { exact: false }).waitFor();

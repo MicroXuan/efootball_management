@@ -1,3 +1,4 @@
+import { MobileWorkbenchController } from './mobile-workbench.controller.js';
 import { Module } from '@nestjs/common';
 import { AdminAuthModule } from '../admin-auth/admin-auth.module.js';
 import { AdminAccountsController } from './admin-accounts.controller.js';
@@ -25,6 +26,7 @@ import { StorageModule } from '../storage/storage.module.js';
 @Module({
   imports: [AdminAuthModule, StorageModule],
   controllers: [
+    MobileWorkbenchController,
     AdminAccountsController,
     AdminAuditController,
     AdminLeaguesController,

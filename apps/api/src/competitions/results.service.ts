@@ -352,7 +352,7 @@ export class ResultsService {
     await (this.audit ?? new AuditLogService(this.prisma)).record(transaction, {
       ...(adminId ? { actorAdminId: adminId } : { actorUserId: userId! }), leagueId: leagueId ?? null, action: 'admin.competition-result.record', resourceType: 'CompetitionMatch', resourceId: matchId,
       reason, metadata: { competitionId: match.stage.competitionId, stageId: match.stageId, homeScore: input.homeScore, awayScore: input.awayScore,
-        corrected: Boolean(match.officialResultVersion), previousResultVersionId: match.officialResultVersion?.id ?? null, disputeId: dispute?.id ?? null }
+        corrected: Boolean(match.officialResultVersion), previousWinnerParticipantId: match.advancementWinnerParticipantId, previousResultVersionId: match.officialResultVersion?.id ?? null, disputeId: dispute?.id ?? null }
     });
     await this.afterOfficialResult(transaction, match, official.id, official.homeScore, official.awayScore, true);
     return official;

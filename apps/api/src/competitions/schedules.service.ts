@@ -528,6 +528,7 @@ export class SchedulesService {
         ?? participant.seasonEntry?.leagueTeam.teamNumber ?? null,
       teamName: participant.seasonEntry?.teamNameSnapshot
         ?? participant.seasonEntry?.leagueTeam.name ?? null,
+      teamShortName: participant.seasonEntry?.leagueTeam.shortName ?? null,
       teamLogoUrl: participant.seasonEntry?.teamLogoUrlSnapshot
         ?? participant.seasonEntry?.leagueTeam.logoUrl ?? null,
       ownerDisplayName: participant.seasonEntry?.leagueTeam.ownerAlias ?? null

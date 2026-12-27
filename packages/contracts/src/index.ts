@@ -28,3 +28,4 @@ export * from './user.js';
 export * from './wechat-bot.js';
 
 export * from "./wechat-private-score.js";
+export * from './mobile-management.js';

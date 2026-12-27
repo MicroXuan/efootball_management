@@ -1,6 +1,7 @@
 import { Alert, Button, Modal } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+import { useSearchParams } from 'react-router-dom';
 import { PlayerAuctionBatchDetailSchema, PlayerAuctionBatchListResponseSchema, ReviewPlayerAuctionLotRequestSchema, type PlayerAuctionBatchDetail } from '@efm/contracts';
 import { ApiError, type AdminApi } from '../lib/api';
 import { formatDateTime } from '../lib/date-time';
@@ -42,12 +43,15 @@ export function MobileAuctions({ leagueId, api }: { leagueId: string; api: Admin
   const base = `/v1/admin/leagues/${leagueId}/player-auctions`;
   const [revision, bump] = useState(0);
   const list = useResource(useCallback(() => api.request(base, { schema: PlayerAuctionBatchListResponseSchema }), [api,base]),revision);
-  const [selected, choose] = useState<Summary>();
-  if (selected) return <Auction key={selected.id} api={api} summary={selected} base={base} back={() => { choose(undefined); bump(v => v + 1); }}/>;
+  const [params, setParams] = useSearchParams();
+  const selected = list.data?.items.find(b => b.id === params.get('batch'));
+  const choose = (b?: Summary) => setParams(b ? { batch: b.id } : {}, { replace: !b });
+  if (selected) return <Auction showPending={params.get('pending') === '1'} key={selected.id} api={api} summary={selected} base={base} back={() => { choose(undefined); bump(v => v + 1); }}/>;
   if (list.failed) return <Button onClick={() => bump(v => v+1)}>拍卖读取失败，重试</Button>;
   if (!list.data) return <p role="status">正在读取拍卖…</p>;
   const rank = (s: Summary) => ['RECOVERY_REQUIRED','ACTIVE','PAUSED','READY'].includes(s.status) ? 0 : 1;
   return <section className="mobile-card-list">
+    {params.has('batch') && <Alert type="warning" title="该批次已不可用，请从列表重新选择。"/>}
     <small className="mobile-muted">当前联赛全部批次 · 请在完整后台配置新拍卖</small>
     {!list.data.items.length && <p>暂无拍卖批次。</p>}
     {[...list.data.items].sort((a,b) => rank(a)-rank(b)).map(b => <button key={b.id} className="mw-row" onClick={() => choose(b)}>
@@ -55,7 +59,7 @@ export function MobileAuctions({ leagueId, api }: { leagueId: string; api: Admin
     </button>)}
   </section>;
 }
-function Auction({ api, summary, base, back }: { api: AdminApi; summary: Summary; base: string; back(): void }) {
+function Auction({ api, summary, base, back, showPending }: { showPending: boolean; api: AdminApi; summary: Summary; base: string; back(): void }) {
   const [batch, setBatch] = useState<Batch>();
   const [notice, setNotice] = useState('');
   const [choice, choose] = useState<Choice>();
@@ -64,7 +68,7 @@ function Auction({ api, summary, base, back }: { api: AdminApi; summary: Summary
   const [pauseError, setPauseError] = useState('');
   const pauseKey = useRef<{ version: number; key: string } | null>(null);
   const pauseLock = useRef(false);
-  const [pendingOnly, filter] = useState(false);
+  const [pendingOnly, filter] = useState(showPending);
   const [revision, bump] = useState(0);
   const url = base + '/' + summary.id;
   useEffect(() => {

@@ -162,3 +162,67 @@
 
 .mw-fast { margin-bottom:12px; }
 .mobile-section .mobile-filters { margin-top:0; }
+
+/* Mobile task center, transfer lookup and pasted score review */
+.mw-home, .mw-tasks, .mw-history, .mw-lookup, .mw-issues > div, .mw-player > div {
+  display:grid; grid-template-columns:minmax(0,1fr); min-width:0; gap:10px; overflow-wrap:anywhere;
+}
+.mw-home { margin-top:16px; }
+.mw-home a { text-decoration:none; }
+.mw-home .mobile-section-heading { margin:8px 0 -6px; min-height:32px; }
+.mw-home h3 { margin:0; }
+.mw-home small, .mw-lookup small, .mw-quick > small, .mw-paste small { font-size:12px; color:#56666c; line-height:1.55; }
+.mw-home p { font-size:14px; color:#526169; margin:8px 0; }
+.mw-panel { background:linear-gradient(110deg,#172a32,#234438); border-radius:16px; padding:16px; color:#fff; }
+.mw-total, .mw-history li > div { display:flex; justify-content:space-between; align-items:baseline; gap:6px; flex-wrap:wrap; }
+.mw-total { margin-bottom:12px; padding:0 2px; font-size:18px; }
+.mw-total small { color:#c3d9d0; font-variant-numeric:tabular-nums; }
+.mw-counters, .mw-home-shortcuts { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+.mw-counters button, .mw-home-shortcuts > *, .mw-history button {
+  font:inherit; border:0; cursor:pointer; padding:0; min-width:0; min-height:44px; border-radius:10px;
+}
+.mw-counters button { display:grid; place-content:center; gap:4px; padding:10px 0; background:#ffffff10; color:#e2efea; font-size:13px; }
+.mw-counters strong { font:700 25px/1.15 'SF Pro Rounded', sans-serif; color:white; }
+.mw-counters [aria-pressed=true] { background:var(--mobile-accent); color:#182126; }
+.mw-counters [aria-pressed=true] strong { color:inherit; }
+.mw-counters :focus-visible { outline-color:white; }
+.mw-home-shortcuts { grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.mw-home-shortcuts > * { display:flex; align-items:center; justify-content:center; gap:12px; min-height:48px; background:white; color:var(--mobile-ink); font-weight:650; border:1px solid var(--mobile-line); }
+.mw-home-shortcuts button { background:var(--mobile-accent); border-color:transparent; }
+.mw-home button:disabled { opacity:.55; cursor:default; }
+.mw-reminder, .mw-window, .mw-future, .mw-dispute-link {
+  display:flex; align-items:center; justify-content:space-between; min-height:44px; padding:10px 13px; font-size:13px; background:#e4efe6; border-radius:10px; color:#22513d;
+}
+.mw-reminder { color:#814415; background:#fff0d5; }
+.mw-future { color:#3e575c; background:#e6ecef; }
+.mw-dispute-link { justify-content:center; }
+.mw-tasks .mw-row { line-height:1.5; font-size:15px; }
+.mw-history { border-top:1px solid var(--mobile-line); margin-top:10px; }
+.mw-history button { background:transparent; color:#466016; font-size:13px; }
+.mw-history ol { margin:2px 0; padding:0 0 0 4px; list-style:none; }
+.mw-history li { display:grid; gap:4px; padding:0 0 18px 16px; font-size:14px; position:relative; line-height:1.5; }
+.mw-history li::before { content:''; position:absolute; border-radius:50%; width:8px; height:8px; background:#497662; top:6px; left:-4px; }
+.mw-history li:not(:last-child)::after { content:''; position:absolute; top:17px; bottom:-3px; left:-1px; width:2px; background:var(--mobile-line); }
+.mw-history time { color:var(--mobile-muted); font-size:12px; }
+.mw-history li strong { font-weight:550; color:#356143; }
+.mw-lookup { grid-column:1/-1; }
+.mw-lookup .ant-btn { min-height:44px; }
+.mw-player { background:#fff; border-radius:12px; padding:12px; display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; gap:10px; font-size:14px; }
+.mw-player > div { gap:3px; }
+.mw-paste small { min-width:0; flex:1; }
+.mw-quick [role=status] { font-size:13px; font-weight:600; color:#285940; }
+.mw-issues { min-width:0; background:#fff5e4; color:#783f0a; padding:12px; border-radius:12px; font-size:13px; line-height:1.6; overflow-wrap:anywhere; }
+.mw-issues > div { gap:5px; margin-top:9px; padding-top:8px; border-top:1px solid #f3dfc2; }
+.mw-issues small { font-size:12px; }
+.mw-issues summary { cursor:pointer; font-weight:600; }
+.mw-issues select { min-width:0; width:100%; text-overflow:ellipsis; }
+.mw-evidence { display:block; max-width:100%; }
+@media (max-width:360px) {
+  .mw-panel { padding:12px; }
+  .mw-counters { gap:4px; }
+  .mw-counters button { font-size:12px; }
+}
+.mobile-bottom-nav a, .mobile-account a { text-decoration:none; }
+.mobile-account a { color:#466016; }
+.mw-lookup input, .mw-player, .mw-home .mw-row { scroll-margin-block:20px 90px; }
+.mw-quick > .ant-btn { min-height:44px; }

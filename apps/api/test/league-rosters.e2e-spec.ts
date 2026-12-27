@@ -411,6 +411,20 @@ describe('atomic league roster API', () => {
       .post('/v1/admin/roster/acquisitions').set(auth())
       .send(acquisition(f.season.id, f.teams[0]!.id, player.card.id))
       .expect(201);
+    const mobile = '/v1/admin/leagues/' + f.league.id + '/mobile';
+    for (const endpoint of ['/players?q=Advanced', '/activity', '/overview?seasonId=' + f.season.id]) {
+      await request(app.getHttpServer()).get(mobile + endpoint).set(auth(unscopedAdminToken)).expect(403);
+    }
+    await request(app.getHttpServer()).get(mobile + '/overview?seasonId=' + randomUUID()).set(auth()).expect(404);
+    const overview = await request(app.getHttpServer()).get(mobile + '/overview?seasonId=' + f.season.id).set(auth()).expect(200);
+    expect(overview.body).toMatchObject({ seasonId: f.season.id, window: { name: 'Main' }, auctions: [], disputes: [] });
+    for (const q of ['Advanced', player.card.id, player.card.externalId]) {
+      const found = await request(app.getHttpServer()).get(mobile + '/players').query({ q }).set(auth()).expect(200);
+      expect(found.body.items).toEqual([expect.objectContaining({
+        cardId: player.card.id, teamId: f.teams[0]!.id, ownershipId: acquired.body.ownership.id, version: 1
+      })]);
+      expect(found.body.items[0]).not.toHaveProperty('ownerUserId');
+    }
     const transfer = {
         seasonId: f.season.id,
         ownershipId: acquired.body.ownership.id,
@@ -431,6 +445,12 @@ describe('atomic league roster API', () => {
       .set(auth()).send({ ...transfer, expectedCost: preview.body })
       .expect(201);
     expect(() => RosterMutationResponseSchema.parse(transferred.body)).not.toThrow();
+    const recent = await request(app.getHttpServer()).get(mobile + '/activity').set(auth()).expect(200);
+    expect(recent.body.items[0]).toMatchObject({ title: '球员转会', actor: 'Roster E2E', subject: 'Advanced base',
+      change: f.teams[0]!.name + ' → ' + f.teams[1]!.name + ' · 500 资金', reason: 'E2E transfer' });
+    expect(recent.body.items[0]).not.toHaveProperty('metadata');
+    const moved = await request(app.getHttpServer()).get(mobile + '/players').query({ q: player.card.id }).set(auth()).expect(200);
+    expect(moved.body.items[0].teamId).toBe(f.teams[1]!.id);
     const upgraded = await request(app.getHttpServer())
       .post('/v1/admin/roster/card-upgrades').set(auth())
       .send({
