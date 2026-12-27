@@ -112,7 +112,15 @@ export class WechatBridgeService {
       where: { deviceId, conversationType: 'PRIVATE', receivedAt: { gte: new Date(now.getTime() - 24 * 3600_000) } },
       select: { conversationId: true }, distinct: ['conversationId'], orderBy: { receivedAt: 'desc' }, take: 100
     }) : null;
+    // Recent private conversations are reply destinations, never proof of admin authority.
+    const privateAdmins = channel === 'agent-wechat' && this.config?.privateScoreEnabled
+      ? await this.prisma.wechatAdminContact.findMany({
+        where: { deviceId, boundAt: { not: null }, admin: { is: { status: 'ACTIVE' } } },
+        select: { wechatContactId: true, boundAt: true }
+      }) : null;
     return { acceptedAt: now.toISOString(), enabledGroups,
+      ...(privateAdmins ? { privateAdminContacts: privateAdmins.map(({ wechatContactId, boundAt }) =>
+        ({ wechatContactId, boundAt: boundAt!.toISOString() })) } : {}),
       ...(privateContacts ? { privateReplyContactIds: privateContacts.map((c) => c.conversationId) } : {}) };
 
   }

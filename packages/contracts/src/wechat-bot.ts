@@ -46,6 +46,10 @@ export const WechatBridgeHeartbeatSchema = z.object({
 export const WechatBridgeHeartbeatResponseSchema = z.object({
   acceptedAt: TimestampSchema,
   privateReplyContactIds: z.array(WechatStableIdSchema).max(100).optional(),
+  privateAdminContacts: z.array(z.object({
+    wechatContactId: WechatStableIdSchema,
+    boundAt: TimestampSchema
+  })).optional(),
   enabledGroups: z.array(WechatObservedGroupInputSchema).max(500)
 });
 
