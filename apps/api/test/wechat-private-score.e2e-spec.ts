@@ -1,4 +1,5 @@
 import { WechatBridgeService } from '../src/wechat-bot/wechat-bridge.service.js';
+import { WechatBridgeHeartbeatResponseSchema, WechatAdminContactsResponseSchema } from '@efm/contracts';
 import { randomUUID } from 'node:crypto';
 import { PrismaService } from '../src/database/prisma.service.js';
 import { ResultsService } from '../src/competitions/results.service.js';
@@ -88,6 +89,58 @@ describe('private administrator score integration', () => {
     expect(await db.wechatAdminContact.count({ where: { deviceId } })).toBe(0);
     expect(await db.competitionMatch.count({ where: { id: matchId } })).toBe(0);
     await db.$disconnect();
+  });
+  it('publishes only active device grants, rejects old commands and revokes pending previews on unlink', async () => {
+    const agent = randomUUID();
+    const sender = 'wxid_new_admin';
+    const bridge = new WechatBridgeService(db, undefined, undefined, config);
+    const sync = async () => WechatBridgeHeartbeatResponseSchema.parse(await bridge.heartbeat(agent, {
+      wechatAccountId: 'wxid_agent', wechatVersion: 'agent-wechat/4.15.0', loginStatus: 'LOGGED_IN',
+      screenLocked: false, outboundQueueDepth: 0, observedGroups: []
+    }, 'agent-wechat'));
+    const issue = async (text: string, at = new Date()) => scores.handle(await db.wechatInboundMessage.create({
+      data: { deviceId: agent, messageId: randomUUID(), conversationType: 'PRIVATE', conversationId: sender,
+        senderId: sender, commandText: text, wechatSentAt: at }
+    }));
+    await db.wechatBotDevice.create({ data: { id: agent, name: 'Agent 验证', tokenHash: 'isolated', createdByAdminId: adminId } });
+    try {
+      expect((await sync()).privateAdminContacts).toEqual([]);
+      expect(await issue('帮助')).toContain('已登记私聊申请');
+      expect(await issue('帮助')).toContain('已登记私聊申请');
+      expect(await issue('当前设置')).toContain('关联管理员');
+      const pending = await sync();
+      expect(pending.privateReplyContactIds).toContain(sender);
+      expect(pending.privateAdminContacts).toEqual([]);
+      const list = WechatAdminContactsResponseSchema.parse(await identities.list(adminId, agent));
+      expect(list.items).toHaveLength(1);
+      const candidate = list.items[0]!;
+      expect(candidate.adminId).toBeNull();
+      const grant = { adminId: managerId, expectedVersion: candidate.version, reason: '', idempotencyKey: randomUUID() };
+      await expect(identities.bind(managerId, agent, candidate.id, grant)).rejects.toThrow();
+      await identities.bind(adminId, agent, candidate.id, grant);
+      expect((await sync()).privateAdminContacts).toEqual([{ wechatContactId: sender, boundAt: expect.any(String) }]);
+      expect(await issue('当前设置', new Date(0))).toContain('早于当前管理员绑定');
+      expect(await issue('当前设置')).toContain('验证赛季');
+      await db.adminAccount.update({ where: { id: managerId }, data: { status: 'DISABLED' } });
+      expect((await sync()).privateAdminContacts).toEqual([]);
+      expect(await issue('当前设置')).toContain('已停用');
+      await db.adminAccount.update({ where: { id: managerId }, data: { status: 'ACTIVE' } });
+      const response = await issue(`报分 M${reference} 1:0`);
+      expect(response).toContain('尚未提交');
+      await identities.bind(adminId, agent, candidate.id, { ...grant, adminId: null, expectedVersion: candidate.version + 1, idempotencyKey: randomUUID() });
+      expect((await sync()).privateAdminContacts).toEqual([]);
+      expect(await issue('当前设置')).toContain('关联管理员');
+      expect(await db.wechatScoreOperation.count({ where: { contactId: candidate.id, status: 'CANCELLED' } })).toBe(1);
+      expect(await db.matchResultVersion.count({ where: { matchId } })).toBe(0);
+    } finally {
+      await db.$transaction(async tx => {
+        await tx.adminAccount.update({ where: { id: managerId }, data: { status: 'ACTIVE' } });
+        await tx.wechatScoreOperation.deleteMany({ where: { contact: { deviceId: agent } } });
+        await tx.wechatAdminContact.deleteMany({ where: { deviceId: agent } });
+        await tx.wechatInboundMessage.deleteMany({ where: { deviceId: agent } });
+        await tx.wechatBotDevice.delete({ where: { id: agent } });
+      });
+    }
   });
   it('shows settings and supports a reason-free first score preview without writing', async () => {
     expect(await command('当前设置')).toContain('验证赛季');

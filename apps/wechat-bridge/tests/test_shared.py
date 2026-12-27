@@ -141,3 +141,78 @@ def test_same_login_and_same_group_title_isolate_bids_members_and_replies(config
         for runtime in runtimes.values():
             runtime.transport.close()
             runtime.api.close()
+
+
+def test_shared_admins_are_explicit_and_never_mixed_with_individual_routes(config):
+    config["shared_admin_ids"] = ["admin"]
+    config["production"]["private_ids"] = ["anyone"]
+    with pytest.raises(ValueError, match="MIXED_PRIVATE_ROUTING"):
+        shared.SharedConfig.model_validate(config).settings(ENV)
+    config["production"]["private_ids"] = []
+    for invalid in ["robot", GROUP, "bad id", ""]:
+        config["shared_admin_ids"] = [invalid]
+        with pytest.raises(ValueError):
+            shared.SharedConfig.model_validate(config).settings(ENV)
+
+
+def test_admin_private_commands_and_readback_are_environment_specific(config, monkeypatch):
+    monkeypatch.setenv("EFM_AGENT_WECHAT_TOKEN", TOKEN)
+    config["shared_admin_ids"] = ["admin"]
+    hub = Daemon()
+    hub.scopes.append("send")
+    for i, value in enumerate(["帮助", "体验 帮助", "体验：赛程2", "正式 拍卖列表", "体验暂停拍卖 A1",
+                               "体验 确认 ABCDEF123456", "取消 ABCDEF123456", "体验 正式 暂停拍卖 A1",
+                               "转会 p1 t1 t2 50 原因：体验", "体验 报分 m1 2:0", "体验", "120"]):
+        hub.add(value, "admin", "admin", server_id=str(500+i))
+    hub.add("帮助", "other", "other")
+    hub.add("体验 帮助", "other", "other")
+    hub.add("体验 帮助", GROUP, "admin")
+    hub.add("帮助", "admin", "admin", age=60)
+    sent = []
+
+    def daemon(req):
+        if req.url.path.endswith("/sends"):
+            payload = json.loads(req.content)
+            sent.append(payload["text"])
+            hub.messages["local-id"] = {
+                "id": "local-id", "accountId": "local", "direction": "outgoing", "threadId": "admin",
+                "serverId": "confirmed", "body": payload["text"], "type": 1,
+            }
+        if "/sends" in req.url.path:
+            return httpx.Response(200, json=dict(hub(req).json(), destination="admin"))
+        return hub(req)
+
+    task = OutboxTask(id=uuid4(), target_type="PRIVATE", target_id="admin", priority=1,
+                      text="预览\n确认 ABCDEF123456\n放弃：取消 ABCDEF123456", scheduled_at=datetime.now(UTC))
+    routed = {}
+    for name, route in shared.SharedConfig.model_validate(config).settings(ENV).items():
+        adapter = AgentWechatTransport(route.agent_wechat, enable_send=True, transport=httpx.MockTransport(daemon))
+        try:
+            events = adapter.filter_pending(adapter._decode(hub.events))
+            routed[name] = [event.text for event in events]
+            assert all(event.sender_id == "admin" and event.conversation_type == "PRIVATE" for event in events)
+            assert not adapter._authorized(task.model_copy(update={"target_id": "other"}))
+            assert adapter._reply_text(task.model_copy(update={"target_type": "GROUP"})) == task.text
+            monkeypatch.setattr(adapter, "health", lambda: type("Health", (), {"sender_available": True})())
+            assert adapter.send(task).status.value == "SENT"
+            assert adapter.reconcile(task).status.value == "SENT"
+            if name == "staging":
+                assert sent[-1].startswith("【体验】")
+                assert "体验 确认 ABCDEF123456\n放弃：体验 取消 ABCDEF123456" in sent[-1]
+            else:
+                assert sent[-1] == "【正式】\n" + task.text
+        finally:
+            adapter.close()
+    assert routed["production"] == ["帮助", "拍卖列表", "取消 ABCDEF123456", "转会 P1 T1 T2 50 原因：体验"]
+    assert routed["staging"] == ["帮助", "赛程2", "暂停拍卖 A1", "确认 ABCDEF123456", "报分 M1 2:0"]
+
+
+def test_private_switching_requires_explicit_shared_admin_and_both_routes(config):
+    config["switching_admin_ids"] = ["admin"]
+    with pytest.raises(ValueError, match="INVALID_SWITCHING_ADMINS"):
+        shared.SharedConfig.model_validate(config).settings(ENV)
+    config["shared_admin_ids"] = ["admin"]
+    assert len(shared.SharedConfig.model_validate(config).settings(ENV)) == 2
+    config["production"]["enabled"] = False
+    with pytest.raises(ValueError, match="INVALID_SWITCHING_ADMINS"):
+        shared.SharedConfig.model_validate(config).settings(ENV)

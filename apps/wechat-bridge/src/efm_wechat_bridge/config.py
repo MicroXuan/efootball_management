@@ -18,6 +18,7 @@ class AgentSettings(BaseModel):
     own_username: str = Field(pattern=r"^[a-zA-Z0-9_.@:-]{1,256}$")
     group_ids: frozenset[str] = Field(default_factory=frozenset, max_length=500)
     private_ids: frozenset[str] = Field(default_factory=frozenset, max_length=100)
+    private_route: Literal["staging", "production"] | None = None
     bid_order: Literal["disabled", "event_cursor"] = "disabled"
 
     @model_validator(mode="after")

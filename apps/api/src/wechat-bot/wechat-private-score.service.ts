@@ -40,11 +40,19 @@ export class WechatPrivateScoreService {
             create: { deviceId: inbound.deviceId, wechatContactId: inbound.senderId }, update: { lastObservedAt: new Date() } });
         }
         const contact = await tx.wechatAdminContact.findUnique({ where: { deviceId_wechatContactId: { deviceId: inbound.deviceId, wechatContactId: inbound.senderId } } });
-        if (!contact?.adminId) return '请联系平台管理员，在后台“私聊管理员”中关联管理员账号。关联普通用户不会获得管理权限。';
+        if (!contact?.adminId) {
+          if (text === '帮助' && device.wechatVersion?.startsWith('agent-wechat/')) {
+            return '已登记私聊申请，请联系平台管理员核对微信标识并关联管理员账号。授权前无法执行管理命令。';
+          }
+          return '请联系平台管理员，在后台“私聊管理员”中关联管理员账号。关联普通用户不会获得管理权限。';
+        }
         await tx.$queryRaw`SELECT id FROM admin_accounts WHERE id=${contact.adminId} FOR UPDATE`;
         const admin = await tx.adminAccount.findUnique({ where: { id: contact.adminId } });
         if (admin?.status !== 'ACTIVE') return fail('管理员账号已停用。');
-        if (text !== '帮助' && (!contact.boundAt || inbound.receivedAt < contact.boundAt)) return fail('此指令早于当前管理员绑定，请重新发送。');
+        if (text !== '帮助' && (!contact.boundAt || inbound.receivedAt < contact.boundAt ||
+          (device.wechatVersion?.startsWith('agent-wechat/') && inbound.wechatSentAt < contact.boundAt))) {
+          return fail('此指令早于当前管理员绑定，请重新发送。');
+        }
         if (text === '帮助') return commandHelp(!!this.config.privateManagementEnabled);
         if (text === '录分帮助') return SCORE_HELP;
         if (text === '转会帮助' || text === '拍卖帮助') return this.config.privateManagementEnabled ? (text === '转会帮助' ? TRANSFER_HELP : MANAGEMENT_HELP.slice(MANAGEMENT_HELP.indexOf('拍卖查询与控制：'))) : '转会及拍卖管理尚未启用，请联系平台管理员。';
