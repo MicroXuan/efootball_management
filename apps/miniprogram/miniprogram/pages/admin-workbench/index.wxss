@@ -1,5 +1,6 @@
-page { background:#0e1417; color:#f3f7f4; }
-.workbench { padding:48rpx 28rpx; }
+/* The CloudBase confirmation page has dark text and a transparent background. */
+page { background:#fff; }
+.workbench { min-height:100vh; padding:48rpx 28rpx; background:#0e1417; color:#f3f7f4; }
 .sheet { border-radius:26rpx; padding:36rpx; background:linear-gradient(140deg,#203e34,#151d21 64%); border:2rpx solid #3b5949; }
 .kicker,.title,.body { display:block; }
 .kicker { font-size:23rpx; color:#b6f13a; font-weight:700; }

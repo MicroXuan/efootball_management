@@ -41,8 +41,13 @@ Page({
     }
   },
 
-  onWebError() {
-    if (this.data.state === 'embedded') this.setData({ state: 'copy', src: '' })
+  onWebError(event?: { detail?: { src?: string; httpCode?: number } }) {
+    if (this.data.state !== 'embedded') return
+    // CloudBase serves its interactive test-domain notice with HTTP 404.
+    // Keep the web-view mounted so the visitor can review and confirm it.
+    if (event?.detail?.httpCode === 404 && event.detail.src === workbenchUrl
+      && workbenchUrl.endsWith('.webapps.tcloudbase.com/mobile')) return
+    this.setData({ state: 'copy', src: '' })
   },
 
   copyLink() {

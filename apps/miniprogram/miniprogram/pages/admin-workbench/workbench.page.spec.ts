@@ -9,7 +9,7 @@ type PageDef = {
   requestId: number
   setData(update: Record<string, unknown>): void
   checkAccess(): Promise<void>
-  onWebError(): void
+  onWebError(event?: { detail: { src: string; httpCode: number } }): void
   copyLink(): void
   onUnload(): void
 }
@@ -57,6 +57,18 @@ it('offers a token-free copied URL only after eligibility was checked', async ()
   expect(wx.setClipboardData).toHaveBeenCalledWith(expect.objectContaining({ data: workbenchUrl }))
   await instance.checkAccess()
   instance.onWebError()
+  expect(instance.data).toMatchObject({ state: 'copy', src: '' })
+})
+
+it('leaves the CloudBase test-domain confirmation visible only for the exact workbench navigation', async () => {
+  vi.spyOn(api, 'request').mockResolvedValue({ available: true, webViewReady: true })
+  await instance.checkAccess()
+  instance.onWebError({ detail: { src: workbenchUrl, httpCode: 404 } })
+  expect(instance.data).toMatchObject({ state: 'embedded', src: workbenchUrl })
+  instance.onWebError({ detail: { src: workbenchUrl, httpCode: 503 } })
+  expect(instance.data).toMatchObject({ state: 'copy', src: '' })
+  await instance.checkAccess()
+  instance.onWebError({ detail: { src: workbenchUrl + '/missing', httpCode: 404 } })
   expect(instance.data).toMatchObject({ state: 'copy', src: '' })
 })
 

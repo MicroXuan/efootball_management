@@ -1,7 +1,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 type ProfilePage = {
-  data: { state: 'loading' | 'loaded' | 'error' }
+  data: { state: 'loading' | 'loaded' | 'error'; navigationBottom: number }
   onShow(): void
   loadPage(showLoading?: boolean): Promise<void>
   openWorkbench(): void
@@ -16,7 +16,7 @@ let page: ProfilePage
 
 beforeAll(async () => {
   vi.stubGlobal('Page', (definition: ProfilePage) => { page = definition })
-  vi.stubGlobal('wx', { navigateTo: vi.fn(), switchTab: vi.fn(), getSystemInfoSync: vi.fn(() => ({ statusBarHeight: 0 })), showToast: vi.fn() })
+  vi.stubGlobal('wx', { navigateTo: vi.fn(), switchTab: vi.fn(), getSystemInfoSync: vi.fn(() => ({ statusBarHeight: 47 })), getMenuButtonBoundingClientRect: () => ({ bottom: 83 }), showToast: vi.fn() })
   await import('./index')
 })
 
@@ -27,6 +27,10 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks())
 
 describe('profile quick actions', () => {
+  it('reserves the space occupied by the WeChat menu on custom navigation pages', () => {
+    expect(page.data.navigationBottom).toBe(83)
+  })
+
   it('refreshes silently when returning to an already loaded profile', () => {
     const loadPage = vi.fn(async () => undefined)
 

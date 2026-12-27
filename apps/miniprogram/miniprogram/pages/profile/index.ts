@@ -22,6 +22,8 @@ let loadVersion = 0
 
 Page({
   data: {
+    navigationBottom: wx.getMenuButtonBoundingClientRect?.()?.bottom
+      || (wx.getSystemInfoSync?.().statusBarHeight ?? 0) + 44,
     state: 'loading' as 'loading' | 'loaded' | 'error',
     errorMessage: '',
     loginLoading: false,

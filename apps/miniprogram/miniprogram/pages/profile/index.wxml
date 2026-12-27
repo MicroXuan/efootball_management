@@ -24,7 +24,7 @@
     </view>
   </view>
 
-  <view wx:else class="page-shell">
+  <view wx:else class="page-shell" style="padding-top: calc({{navigationBottom}}px + 16rpx);">
     <view class="topbar">
       <view><text class="eyebrow">成员身份</text><text class="page-title">我的</text></view>
       <text class="record-mark">球员档案</text>
@@ -128,7 +128,7 @@
   </view>
 </block>
 
-<view wx:else class="page-shell">
+<view wx:else class="page-shell" style="padding-top: calc({{navigationBottom}}px + 16rpx);">
   <view class="topbar">
     <view><text class="eyebrow">成员身份</text><text class="page-title">我的</text></view>
     <text class="record-mark">球员档案</text>
