@@ -229,6 +229,18 @@ class AgentWechatTransport:
             return self.private_admins
         return None
 
+    def _silent_request(self, msg: dict[str, Any], stamp: datetime, index: int) -> InboundEvent | None:
+        # Check the original message before any prefix stripping or normalization.
+        sender, mid = msg["senderId"], msg.get("serverId")
+        admins = self.private_admins
+        if not admins or not _stable(mid) or mid == "0":
+            return None
+        if not admins.register_silently(sender, mid, msg["body"].strip()):
+            return None
+        return InboundEvent(message_id=mid, conversation_id=sender, sender_id=sender,
+                            conversation_type="PRIVATE", sent_at=stamp, text="帮助",
+                            message_type="ADMIN_REQUEST", sequence=f"{index:020d}")
+
     def _message(self, event: dict[str, Any], groups: Mapping[str, str]) -> InboundEvent | None:
         if event["kind"] != "message.committed":
             return None
@@ -278,6 +290,8 @@ class AgentWechatTransport:
         if dynamic:
             if not _stable(msg.get("serverId")) or msg["serverId"] == "0":
                 return None
+            if body == "帮助" and dynamic.route != dynamic.default_route:
+                return self._silent_request(msg, stamp, cursor(event["cursor"]))
             body = dynamic.command(sender, msg["serverId"], body, stamp)
             if not body:
                 return None
@@ -298,14 +312,14 @@ class AgentWechatTransport:
                 )
                 self._notices.submit(self._notify, task)
             if decision.route != self.settings.private_route:
-                return None
+                return self._silent_request(msg, stamp, cursor(event["cursor"])) if decision.route else None
             body = decision.text
         elif not group and self.settings.private_route:
             # Classify once from the original text. A malformed or disabled staging
             # command must never fall through to the production API.
             staging = body.startswith("体验")
             if staging != (self.settings.private_route == "staging"):
-                return None
+                return self._silent_request(msg, stamp, cursor(event["cursor"]))
             if staging or body.startswith("正式"):
                 body = re.sub(r"^(?:体验|正式)\s*[:：]?\s*", "", body, count=1)
         text = normalize_command(body, group)
@@ -409,6 +423,9 @@ class AgentWechatTransport:
                     continue
             elif target != event.sender_id:
                 continue
+            elif event.message_type == "ADMIN_REQUEST":
+                if not self.private_admins or not self.private_admins.can_register_silently(target, event.text):
+                    continue
             elif dynamic := self._dynamic_admin(target):
                 if not dynamic.allow_pending(target, event.message_id, event.text, event.sent_at):
                     continue

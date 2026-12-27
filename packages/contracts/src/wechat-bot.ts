@@ -46,6 +46,7 @@ export const WechatBridgeHeartbeatSchema = z.object({
 export const WechatBridgeHeartbeatResponseSchema = z.object({
   acceptedAt: TimestampSchema,
   privateReplyContactIds: z.array(WechatStableIdSchema).max(100).optional(),
+  supportsSilentAdminRequest: z.literal(true).optional(),
   privateAdminContacts: z.array(z.object({
     wechatContactId: WechatStableIdSchema,
     boundAt: TimestampSchema
@@ -59,10 +60,13 @@ export const WechatInboundMessageSchema = z.object({
   conversationId: WechatStableIdSchema,
   senderId: WechatStableIdSchema,
   sentAt: TimestampSchema,
-  messageType: z.literal('TEXT'),
+  messageType: z.enum(['TEXT', 'ADMIN_REQUEST']),
   text: z.string().min(1).max(2_000),
   sequence: z.string().trim().min(1).max(128).optional()
-});
+}).refine((m) => m.messageType !== 'ADMIN_REQUEST' || (
+  m.conversationType === 'PRIVATE' && m.conversationId === m.senderId && m.text === '帮助'
+  && /^[a-zA-Z0-9_.:-]+$/.test(m.senderId) && !['.', '..'].includes(m.senderId)
+), 'Silent registration requires a private help request from the sender');
 
 export const WechatInboundBatchSchema = z.object({
   messages: z.array(WechatInboundMessageSchema).min(1).max(100)

@@ -111,7 +111,7 @@ class SharedConfig(BaseModel):
         return None
 
 
-def serve(name, settings, send_lock, stop, sessions=None, admin_default=None):
+def serve(name, settings, send_lock, stop, sessions=None, admin_default=None, shared_requests=False):
     # A failed heartbeat or an unavailable API must not restart the other route.
     logger = StructuredLogger()
     while not stop.is_set():
@@ -121,7 +121,8 @@ def serve(name, settings, send_lock, stop, sessions=None, admin_default=None):
             runtime.transport.sessions = sessions
             if admin_default:
                 runtime.transport.private_admins = PrivateAdmins(
-                    settings.agent_wechat.own_username, route=name, default_route=admin_default
+                    settings.agent_wechat.own_username, route=name, default_route=admin_default,
+                    shared_requests=shared_requests,
                 )
             report = runtime.doctor()
             if report.passed:
@@ -162,7 +163,9 @@ def main(argv=None):
             send_lock = threading.Lock()
             for sig in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(sig, lambda *_: stop.set())
-            threads = [threading.Thread(target=serve, args=(name, settings, send_lock, stop, sessions, config.admin_default(name)))
+            shared_requests = config.production_admin_requests and config.staging_admin_requests
+            threads = [threading.Thread(target=serve, args=(name, settings, send_lock, stop, sessions,
+                                                           config.admin_default(name), shared_requests))
                        for name, settings in routes.items()]
             for thread in threads:
                 thread.start()

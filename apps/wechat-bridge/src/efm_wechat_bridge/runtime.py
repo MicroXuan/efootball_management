@@ -477,7 +477,8 @@ class BridgeRuntime:
             raise ValueError("HEARTBEAT_INVALID_PRIVATE_CONTACTS")
         private_admins = getattr(self.transport, "private_admins", None)
         if private_admins is not None:
-            private_admins.sync(response.get("privateAdminContacts"))
+            private_admins.sync(response.get("privateAdminContacts"),
+                                supports_silent=response.get("supportsSilentAdminRequest") is True)
             if getattr(self, "_admin_count", None) != private_admins.active_count:
                 self._admin_count = private_admins.active_count
                 self.logger.emit(f"{private_admins.route}_admin_sync", authorized=self._admin_count)

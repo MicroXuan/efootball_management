@@ -1,3 +1,7 @@
+import { WechatCommandRouterService } from '../src/wechat-bot/wechat-command-router.service.js';
+import { WechatBindingService } from '../src/wechat-bot/wechat-binding.service.js';
+import { WechatOutboxService } from '../src/wechat-bot/wechat-outbox.service.js';
+import { WechatScheduleQueryService } from '../src/wechat-bot/wechat-schedule-query.service.js';
 import { WechatBridgeService } from '../src/wechat-bot/wechat-bridge.service.js';
 import { WechatBridgeHeartbeatResponseSchema, WechatAdminContactsResponseSchema } from '@efm/contracts';
 import { randomUUID } from 'node:crypto';
@@ -90,6 +94,62 @@ describe('private administrator score integration', () => {
     expect(await db.competitionMatch.count({ where: { id: matchId } })).toBe(0);
     await db.$disconnect();
   });
+  it('registers one help on both devices, enqueues one reply and keeps grants independent', async () => {
+    const primary = randomUUID(), secondary = randomUUID(), sender = 'wxid_dual_help';
+    const devices = [primary, secondary];
+    const router = new WechatCommandRouterService(db, new WechatBindingService(db, config),
+      new WechatScheduleQueryService(db), new WechatOutboxService(db, config), undefined, scores);
+    const bridge = new WechatBridgeService(db, router, undefined, config);
+    const sync = async (id: string) => WechatBridgeHeartbeatResponseSchema.parse(await bridge.heartbeat(id, {
+      wechatAccountId: 'robot-' + id, wechatVersion: 'agent-wechat/4.15.0', loginStatus: 'LOGGED_IN',
+      screenLocked: false, outboundQueueDepth: 0, observedGroups: []
+    }, 'agent-wechat'));
+    const help = { messageId: randomUUID(), senderId: sender, conversationId: sender,
+      conversationType: 'PRIVATE' as const, text: '帮助', sentAt: new Date().toISOString() };
+    const receive = (id: string, messageId = help.messageId) => bridge.acceptBatch(id, { messages: [{
+      ...help, messageId, messageType: id === primary ? 'TEXT' : 'ADMIN_REQUEST'
+    }] });
+    await db.wechatBotDevice.createMany({ data: devices.map((id) => ({
+      id, name: '双环境验证', tokenHash: 'isolated', createdByAdminId: adminId
+    })) });
+    try {
+      for (const id of devices) {
+        expect((await sync(id)).supportsSilentAdminRequest).toBe(true);
+        expect((await receive(id)).results[0]?.status).toBe('ACCEPTED');
+        expect((await receive(id)).results[0]?.status).toBe('DUPLICATE');
+        expect((await identities.list(adminId, id)).items).toMatchObject([{ wechatContactId: sender, adminId: null }]);
+      }
+      expect((await sync(primary)).privateReplyContactIds).toEqual([sender]);
+      expect((await sync(secondary)).privateReplyContactIds).toEqual([]);
+      expect((await receive(deviceId)).results[0]?.status).toBe('IGNORED');
+      const bind = async (id: string, account: string | null) => {
+        const candidate = (await identities.list(adminId, id)).items[0]!;
+        await identities.bind(adminId, id, candidate.id, {
+          adminId: account, expectedVersion: candidate.version, reason: '', idempotencyKey: randomUUID()
+        });
+      };
+      await bind(secondary, managerId);
+      await receive(secondary, randomUUID());
+      expect((await sync(secondary)).privateAdminContacts).toMatchObject([{ wechatContactId: sender }]);
+      expect((await sync(primary)).privateAdminContacts).toEqual([]);
+      await bind(primary, adminId);
+      await bind(secondary, null);
+      expect((await sync(primary)).privateAdminContacts).toMatchObject([{ wechatContactId: sender }]);
+      expect((await sync(secondary)).privateAdminContacts).toEqual([]);
+      const replies = await db.wechatOutboxMessage.findMany({ where: { deviceId: { in: devices } } });
+      expect(replies).toMatchObject([{ deviceId: primary, targetId: sender, text: expect.stringContaining('已登记私聊申请') }]);
+    } finally {
+      const where = { deviceId: { in: devices } };
+      await db.$transaction(async (tx) => {
+        await tx.wechatOutboxMessage.deleteMany({ where });
+        await tx.wechatAdminContact.deleteMany({ where });
+        await tx.wechatInboundMessage.deleteMany({ where });
+        await tx.wechatBotDevice.deleteMany({ where: { id: { in: devices } } });
+      });
+      expect(await db.wechatAdminContact.count({ where })).toBe(0);
+    }
+  });
+
   it('publishes only active device grants, rejects old commands and revokes pending previews on unlink', async () => {
     const agent = randomUUID();
     const sender = 'wxid_new_admin';

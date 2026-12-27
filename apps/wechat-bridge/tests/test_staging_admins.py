@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -7,6 +8,8 @@ import httpx
 import pytest
 
 from efm_wechat_bridge.agent_wechat import AgentWechatTransport
+from efm_wechat_bridge.api_client import EfmBridgeClient
+from efm_wechat_bridge.spool import BridgeSpool
 from efm_wechat_bridge.config import AgentSettings
 from efm_wechat_bridge.models import OutboxTask
 from efm_wechat_bridge.runtime import BridgeRuntime
@@ -16,7 +19,7 @@ from test_agent_wechat import Daemon, GROUP, TOKEN
 from test_shared import ENV, config
 
 
-def setup_route(monkeypatch, route="staging", *, dual=False):
+def setup_route(monkeypatch, route="staging", *, dual=False, silent=True):
     monkeypatch.setenv("EFM_AGENT_WECHAT_TOKEN", TOKEN)
     hub = Daemon()
     clock = [1]
@@ -26,13 +29,14 @@ def setup_route(monkeypatch, route="staging", *, dual=False):
         transport=httpx.MockTransport(hub))
     if dual or route == "staging":
         adapter.private_admins = PrivateAdmins("robot", route=route,
-                                              default_route="production" if dual else "staging",
+                                              default_route="production" if dual else "staging", shared_requests=dual,
                                               clock=lambda: clock[0])
     runtime = SimpleNamespace(transport=adapter, logger=Mock())
 
     def sync(contacts):
         BridgeRuntime._apply_authorized_groups(runtime, {
             "enabledGroups": [{"wechatGroupId": GROUP, "displayName": "联赛群"}],
+            "supportsSilentAdminRequest": silent,
             "privateAdminContacts": contacts, "privateReplyContactIds": ["new"],
         })
 
@@ -170,13 +174,16 @@ def test_dual_opt_in_routes_guarded_by_config(config):
 
 
 @pytest.mark.parametrize("body,route", [("帮助","production"), ("正式 帮助","production"), ("体验 帮助","staging")])
-def test_only_one_route_registers_and_acknowledges_new_contact(monkeypatch, body, route):
+def test_only_bare_help_registers_twice_but_one_route_acknowledges(monkeypatch, body, route):
     for name in ("production", "staging"):
         hub, adapter, _, _ = setup_route(monkeypatch, name, dual=True)
         for i, text in enumerate((body, "正式 体验 帮助", "体验 正式 帮助", "当前设置", "绑定 123456", "普通消息")):
             hub.add(text, "new", "new", server_id=str(i+100))
         events = adapter.filter_pending(adapter._decode(hub.events))
-        assert [(e.message_id, e.text) for e in events] == ([("100", "帮助")] if name == route else [])
+        expected = [("100", "帮助", "TEXT")] if name == route else []
+        if body == "帮助" and name == "staging":
+            expected = [("100", "帮助", "ADMIN_REQUEST")]
+        assert [(e.message_id, e.text, e.message_type) for e in events] == expected
         assert adapter._authorized(reply(APPLICATION_REPLY)) == (name == route)
         assert not adapter._authorized(reply("菜单"))
         assert adapter._reply_text(reply(APPLICATION_REPLY)).startswith(
@@ -202,3 +209,77 @@ def test_grants_cannot_cross_routes_and_bids_survive_revocation(monkeypatch, pro
         sync([])
         assert [x.text for x in adapter.filter_pending(items)] == ["120", "121"]
         assert not adapter._authorized(reply("设置"))
+
+
+def test_silent_help_does_not_authorize_replies_or_swallow_explicit_requests(monkeypatch):
+    hub, adapter, sync, _ = setup_route(monkeypatch, dual=True)
+    hub.add("帮助", "new", "new", server_id="31")
+    hub.add("帮助", "new", "new", server_id="32")
+    first = adapter._decode(hub.events)
+    assert [e.message_id for e in first] == ["31"]
+    assert adapter.filter_pending(first) == first
+    assert "new" not in adapter._recent
+    assert not adapter._authorized(reply(APPLICATION_REPLY))
+    hub.add("体验 帮助", "new", "new", server_id="33")
+    explicit = adapter._decode(hub.events[-1:])
+    assert [e.message_type for e in explicit] == ["TEXT"]
+    assert adapter._authorized(reply(APPLICATION_REPLY))
+    sync(None)
+    assert not adapter.filter_pending(first)
+
+
+def test_old_server_never_receives_second_text_help(monkeypatch):
+    hub, adapter, _, _ = setup_route(monkeypatch, dual=True, silent=False)
+    hub.add("帮助", "new", "new", server_id="31")
+    hub.add("体验 帮助", "new", "new", server_id="32")
+    assert [(e.message_id, e.message_type) for e in adapter._decode(hub.events)] == [("32", "TEXT")]
+
+
+def test_already_granted_contact_never_gets_two_help_menus(monkeypatch):
+    for name in ("production", "staging"):
+        hub, adapter, sync, _ = setup_route(monkeypatch, name, dual=True)
+        sync(grant())
+        hub.add("帮助", "new", "new", server_id="51")
+        hub.add("体验 帮助", "new", "new", server_id="52")
+        result = adapter.filter_pending(adapter._decode(hub.events))
+        assert [(e.message_id, e.message_type) for e in result] == (
+            [("51", "TEXT")] if name == "production" else [("52", "TEXT")])
+
+
+def test_shared_contact_keeps_current_environment_as_only_responder(monkeypatch, tmp_path):
+    from efm_wechat_bridge.private_sessions import PrivateSessions
+    sessions = PrivateSessions(tmp_path / "switch.db", frozenset({"dust"}))
+    sessions.decide("dust", "switch", 1, "切换体验环境")
+    for name in ("production", "staging"):
+        hub, adapter, _, _ = setup_route(monkeypatch, name, dual=True)
+        adapter.sessions = sessions
+        hub.add("帮助", "dust", "dust", server_id="61")
+        events = adapter.filter_pending(adapter._decode(hub.events))
+        assert [e.message_type for e in events] == (["TEXT"] if name == "staging" else ["ADMIN_REQUEST"])
+
+
+def test_silent_request_survives_spool_and_wire_without_becoming_plain_text(monkeypatch, tmp_path, config):
+    hub, adapter, sync, _ = setup_route(monkeypatch, dual=True)
+    hub.add("帮助", "new", "new", server_id="701")
+    hub.add("帮助", "dust", "dust", server_id="702")
+    hub.add("帮助", GROUP, "new", server_id="703")
+    spool = BridgeSpool(tmp_path / "silent.db")
+    for event in adapter._decode(hub.events):
+        spool.append_inbound(event, sort_key=event.sequence)
+    pending = spool.pending_inbound(limit=10)
+    delivered = adapter.filter_pending(pending)
+    assert len(delivered) == 3
+    sent = []
+
+    def receive(req):
+        sent.extend(json.loads(req.content)["messages"])
+        return httpx.Response(200, json={"results": []})
+
+    settings = SharedConfig.model_validate(config).settings(ENV)["staging"]
+    with EfmBridgeClient(settings, transport=httpx.MockTransport(receive)) as api:
+        api.upload_messages(delivered)
+    assert [(m["messageId"], m["messageType"]) for m in sent] == [
+        ("701", "ADMIN_REQUEST"), ("702", "ADMIN_REQUEST"), ("703", "TEXT")]
+    sync(grant())
+    assert [e.message_id for e in adapter.filter_pending(pending)] == ["702", "703"]
+    assert not adapter._authorized(reply("授权菜单"))
