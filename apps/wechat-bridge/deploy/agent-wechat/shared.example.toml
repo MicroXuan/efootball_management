@@ -11,6 +11,8 @@ shared_admin_ids = []
 switching_admin_ids = []
 # 仅体验。新联系人私聊“帮助”申请，审批和撤销在体验后台完成。
 staging_admin_requests = false
+# 启用后新微信“帮助”仅申请正式，“体验 帮助”仅申请体验。原有切换名单不变。
+production_admin_requests = false
 
 [staging]
 enabled = false

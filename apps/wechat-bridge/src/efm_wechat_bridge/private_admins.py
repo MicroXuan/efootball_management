@@ -1,4 +1,4 @@
-"""Device-scoped authorization for new staging admins. No production routing here."""
+"""Device-scoped private grants. Route each request before consulting permissions."""
 from __future__ import annotations
 
 import re
@@ -6,14 +6,19 @@ import time
 from datetime import UTC, datetime
 
 from .models import OutboxTask
+from .private_sessions import PREFIX
 
 # Unapproved contacts may receive only this exact acknowledgement, not arbitrary outbox content.
 APPLICATION_REPLY = "管理员私聊\n已登记私聊申请，请联系平台管理员核对微信标识并关联管理员账号。授权前无法执行管理命令。"
 INACTIVE_REPLY = "管理员私聊\n管理员账号已停用。"
 
 
-class StagingAdmins:
-    def __init__(self, own_id: str, *, clock=time.monotonic):
+class PrivateAdmins:
+    def __init__(self, own_id: str, *, route: str, default_route: str, clock=time.monotonic):
+        if route not in ("staging", "production") or default_route not in ("staging", "production"):
+            raise ValueError("INVALID_ADMIN_ROUTE")
+        self.route = route
+        self.default_route = default_route
         self._clock = clock
         self._own = own_id
         self._snapshot: tuple[float, dict[str, datetime]] = (0, {})
@@ -51,9 +56,17 @@ class StagingAdmins:
         return self._clock() < expires and sender in grants and stamp >= grants[sender]
 
     def command(self, sender: str, message_id: str, body: str, stamp: datetime) -> str | None:
-        if not self.eligible(sender) or body.startswith("正式"):
+        if not self.eligible(sender):
             return None
-        text = re.sub(r"^体验\s*[:：]?\s*", "", body, count=1)
+        # Both readers see the same original text. Never fall through to the
+        # other API when the selected route is unavailable or not authorized.
+        prefix = PREFIX.match(body)
+        destination = self.default_route
+        if prefix:
+            destination = "staging" if prefix[1] == "体验" else "production"
+        if destination != self.route:
+            return None
+        text = body[prefix.end():] if prefix else body
         if text.startswith(("绑定", "正式", "体验")):
             return None
         if self.active(sender, stamp):

@@ -26,7 +26,7 @@ from .models import InboundEvent, ObservedGroup, ObservedMember, OutboxTask
 from .private_sessions import LABEL, PrivateSessions, SessionNotice
 from .runtime import StructuredLogger
 from .spool import BridgeSpool
-from .staging_admins import StagingAdmins
+from .private_admins import PrivateAdmins
 from .transport import SendResult, SendStatus, TransportHealth
 
 _VERSION = "4.15.0"
@@ -76,7 +76,7 @@ class AgentWechatTransport:
         self._cursor: int | None = None
         self._gap = False
         self.sessions: PrivateSessions | None = None
-        self.staging_admins: StagingAdmins | None = None
+        self.private_admins: PrivateAdmins | None = None
         self._notices = ThreadPoolExecutor(max_workers=1, thread_name_prefix="env-notice")
         self.counters: Counter[str] = Counter()
 
@@ -223,10 +223,10 @@ class AgentWechatTransport:
         StructuredLogger().emit("private_environment_notice", status=result.status.value,
                                 readback=bool(result.readback_message_id))
 
-    def _dynamic_admin(self, target: str) -> StagingAdmins | None:
-        if (self.staging_admins and self.settings.private_route != "production"
-                and target not in self.settings.private_ids and self.staging_admins.eligible(target)):
-            return self.staging_admins
+    def _dynamic_admin(self, target: str) -> PrivateAdmins | None:
+        if (self.private_admins and self.settings.private_route in (None, self.private_admins.route)
+                and target not in self.settings.private_ids and self.private_admins.eligible(target)):
+            return self.private_admins
         return None
 
     def _message(self, event: dict[str, Any], groups: Mapping[str, str]) -> InboundEvent | None:
@@ -439,18 +439,19 @@ class AgentWechatTransport:
 
     def _reply_text(self, task: OutboxTask) -> str:
         route = self.settings.private_route
-        if task.target_type == "PRIVATE" and self._dynamic_admin(task.target_id):
-            return LABEL["staging"] + "\n" + task.text
+        dynamic = self._dynamic_admin(task.target_id) if task.target_type == "PRIVATE" else None
+        if dynamic:
+            route = dynamic.route
         if task.target_type != "PRIVATE" or not route or isinstance(task, SessionNotice):
             return task.text
         switching = self.sessions and task.target_id in self.sessions.admins
-        if route == "production" and not switching:
+        if route == "production" and not switching and not dynamic:
             return "【正式】\n" + task.text
         # Keep the generated confirmation instructions safe to copy verbatim.
         prefix = "体验" if route == "staging" else "正式"
         body = re.sub(r"(?m)^((?:放弃：)?)(确认|取消|操作) ([A-Fa-f0-9]{12})$",
                       rf"\1{prefix} \2 \3", task.text)
-        if switching:
+        if switching or dynamic:
             return LABEL[route] + "\n" + body
         return "【体验】每条命令前加「体验 」，省略则发往正式环境。\n" + body
 
