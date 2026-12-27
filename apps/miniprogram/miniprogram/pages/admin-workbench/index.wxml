@@ -5,12 +5,13 @@
     <text class="title">管理工作台</text>
     <text wx:if="{{state === 'checking'}}" class="body">正在确认管理权限…</text>
     <block wx:elif="{{state === 'copy'}}">
-      <text class="body">暂时无法在小程序内打开。请复制链接，粘贴到手机浏览器打开，再用后台管理员账号登录。</text>
-      <view role="button" class="primary {{busy ? 'workbench-busy' : ''}}" aria-disabled="{{busy}}" bindtap="copyLink">复制工作台链接</view>
+      <text class="body">工作台暂时无法加载。你可以重试，或复制链接到手机浏览器，用后台管理员账号登录。</text>
+      <view role="button" class="primary {{busy ? 'workbench-busy' : ''}}" aria-disabled="{{busy}}" bindtap="checkAccess">{{busy ? '正在重试…' : '在小程序内重试'}}</view>
+      <view role="button" class="secondary {{busy ? 'workbench-busy' : ''}}" aria-disabled="{{busy}}" bindtap="copyLink">复制工作台链接</view>
     </block>
     <text wx:elif="{{state === 'denied'}}" class="body">当前微信账号没有可用的工作台入口，请联系平台管理员核对小程序关联及联赛授权。</text>
     <text wx:else class="body">管理权限读取失败，请检查网络后重试。</text>
-    <view wx:if="{{state === 'copy' || state === 'error'}}" role="button" aria-disabled="{{busy}}" class="secondary {{busy ? 'workbench-busy' : ''}}" bindtap="checkAccess">{{busy ? '正在检查…' : '重新检查'}}</view>
+    <view wx:if="{{state === 'error'}}" role="button" aria-disabled="{{busy}}" class="secondary {{busy ? 'workbench-busy' : ''}}" bindtap="checkAccess">{{busy ? '正在检查…' : '重新检查'}}</view>
     <view wx:if="{{state === 'denied'}}" class="secondary" role="button" bindtap="goBack">返回我的</view>
   </view>
 </view>

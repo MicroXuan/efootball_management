@@ -9,7 +9,7 @@ type PageDef = {
   requestId: number
   setData(update: Record<string, unknown>): void
   checkAccess(): Promise<void>
-  onWebError(event?: { detail: { src: string; httpCode: number } }): void
+  onWebError(event?: { detail: { src?: string; httpCode?: number | string; errMsg?: string } }): void
   copyLink(): void
   onUnload(): void
 }
@@ -70,6 +70,32 @@ it('leaves the CloudBase test-domain confirmation visible only for the exact wor
   await instance.checkAccess()
   instance.onWebError({ detail: { src: workbenchUrl + '/missing', httpCode: 404 } })
   expect(instance.data).toMatchObject({ state: 'copy', src: '' })
+})
+
+it.each([
+  { src: workbenchUrl },
+  { src: workbenchUrl, httpCode: '404' },
+  { httpCode: 404 },
+  { src: workbenchUrl + '?from=wx#top', httpCode: 0 },
+  { src: workbenchUrl, errMsg: 'HTTP/1.1 404 Not Found' },
+])('keeps the test-domain notice mounted when the phone reports %o', async (detail) => {
+  vi.spyOn(api, 'request').mockResolvedValue({ available: true, webViewReady: true })
+  await instance.checkAccess()
+  instance.onWebError({ detail })
+  expect(instance.data).toMatchObject({ state: 'embedded', src: workbenchUrl })
+  instance.copyLink()
+  expect(wx.setClipboardData).not.toHaveBeenCalled()
+})
+
+it('offers recovery on a network failure and checks access again before retrying', async () => {
+  const request = vi.spyOn(api, 'request').mockResolvedValueOnce({ available: true, webViewReady: true })
+    .mockResolvedValueOnce({ available: false, webViewReady: true })
+  await instance.checkAccess()
+  instance.onWebError({ detail: { src: workbenchUrl, errMsg: 'net::ERR_INTERNET_DISCONNECTED' } })
+  expect(instance.data).toMatchObject({ state: 'copy', src: '' })
+  await instance.checkAccess()
+  expect(request).toHaveBeenCalledTimes(2)
+  expect(instance.data).toMatchObject({ state: 'denied', src: '' })
 })
 
 it('does not show a protected URL to logged out users or after network failures', async () => {

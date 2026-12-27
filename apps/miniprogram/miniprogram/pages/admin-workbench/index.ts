@@ -4,6 +4,18 @@ import { api } from '../../services/api'
 
 type State = 'checking' | 'denied' | 'embedded' | 'copy' | 'error'
 type Availability = { available: boolean; webViewReady: boolean }
+type WebError = { src?: string; httpCode?: string | number; errMsg?: string }
+
+function mayBeTrialNotice(detail: WebError): boolean {
+  // CloudBase renders an interactive confirmation with HTTP 404. The phone
+  // callback can contain just src, even when the simulator supplies httpCode.
+  const path = (detail.src || workbenchUrl).split(/[?#]/, 1)[0]?.replace(/\/$/, '')
+  if (path !== workbenchUrl || !workbenchUrl.endsWith('.webapps.tcloudbase.com/mobile')) return false
+  const message = detail.errMsg ?? ''
+  const status = Number(detail.httpCode) || Number(message.match(/\b[45]\d{2}\b/)?.[0])
+  if (status >= 400) return status === 404
+  return !/net::ERR_|timed?\s*out|offline|disconnected|网络连接失败|超时/i.test(message)
+}
 
 Page({
   data: { state: 'checking' as State, src: '', busy: false },
@@ -41,12 +53,9 @@ Page({
     }
   },
 
-  onWebError(event?: { detail?: { src?: string; httpCode?: number } }) {
+  onWebError(event?: { detail?: WebError }) {
     if (this.data.state !== 'embedded') return
-    // CloudBase serves its interactive test-domain notice with HTTP 404.
-    // Keep the web-view mounted so the visitor can review and confirm it.
-    if (event?.detail?.httpCode === 404 && event.detail.src === workbenchUrl
-      && workbenchUrl.endsWith('.webapps.tcloudbase.com/mobile')) return
+    if (this.data.src === workbenchUrl && event?.detail && mayBeTrialNotice(event.detail)) return
     this.setData({ state: 'copy', src: '' })
   },
 
