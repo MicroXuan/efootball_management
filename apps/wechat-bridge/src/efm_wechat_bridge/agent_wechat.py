@@ -26,6 +26,7 @@ from .models import InboundEvent, ObservedGroup, ObservedMember, OutboxTask
 from .private_sessions import LABEL, PrivateSessions, SessionNotice
 from .runtime import StructuredLogger
 from .spool import BridgeSpool
+from .staging_admins import StagingAdmins
 from .transport import SendResult, SendStatus, TransportHealth
 
 _VERSION = "4.15.0"
@@ -75,6 +76,7 @@ class AgentWechatTransport:
         self._cursor: int | None = None
         self._gap = False
         self.sessions: PrivateSessions | None = None
+        self.staging_admins: StagingAdmins | None = None
         self._notices = ThreadPoolExecutor(max_workers=1, thread_name_prefix="env-notice")
         self.counters: Counter[str] = Counter()
 
@@ -83,8 +85,8 @@ class AgentWechatTransport:
         self._notices.shutdown(wait=True)
         self.client.close()
 
-    def _get(self, path: str, **params: str) -> dict[str, Any]:
-        res = self.client.get((self.base + path).rstrip("/"), params=params)
+    def _get(self, path: str, *, timeout: float = 3, **params: str) -> dict[str, Any]:
+        res = self.client.get((self.base + path).rstrip("/"), params=params, timeout=timeout)
         if res.status_code == 410 and path == "events":
             raise RuntimeError("AGENT_CURSOR_EXPIRED")
         return res.raise_for_status().json()
@@ -221,19 +223,26 @@ class AgentWechatTransport:
         StructuredLogger().emit("private_environment_notice", status=result.status.value,
                                 readback=bool(result.readback_message_id))
 
+    def _dynamic_admin(self, target: str) -> StagingAdmins | None:
+        if (self.staging_admins and self.settings.private_route != "production"
+                and target not in self.settings.private_ids and self.staging_admins.eligible(target)):
+            return self.staging_admins
+        return None
+
     def _message(self, event: dict[str, Any], groups: Mapping[str, str]) -> InboundEvent | None:
         if event["kind"] != "message.committed":
             return None
         data = event["data"]
         thread = data["threadId"]
         group = thread.endswith("@chatroom")
-        if data["direction"] != "incoming" or thread not in (groups if group else self.settings.private_ids):
+        dynamic = self._dynamic_admin(thread) if not group else None
+        if data["direction"] != "incoming" or (not dynamic and thread not in (groups if group else self.settings.private_ids)):
             return None
         if data.get("origin") != "live":
             self.counters["non_live"] += 1
             return None
         mid = data["messageId"]
-        msg = self._get("messages/" + _segment(mid))
+        msg = self._get("messages/" + _segment(mid), timeout=0.25 if dynamic else 3)
         if msg["id"] != mid or msg["threadId"] != thread or msg["accountId"] != self.settings.account_id:
             raise RuntimeError("AGENT_MESSAGE_MISMATCH")
         if msg["type"] != 1 or msg["direction"] != "incoming" or msg.get("recall"):
@@ -266,7 +275,13 @@ class AgentWechatTransport:
                 wechat_group_id=thread, wechat_contact_id=sender, display_name=None, observed_at=stamp
             )
         body = msg["body"].strip()
-        if not group and self.sessions and sender in self.sessions.admins:
+        if dynamic:
+            if not _stable(msg.get("serverId")) or msg["serverId"] == "0":
+                return None
+            body = dynamic.command(sender, msg["serverId"], body, stamp)
+            if not body:
+                return None
+        elif not group and self.sessions and sender in self.sessions.admins:
             if not self.settings.private_route or not _stable(msg["serverId"]) or msg["serverId"] == "0":
                 return None
             try:
@@ -304,7 +319,7 @@ class AgentWechatTransport:
             self.counters["numeric"] += 1
             if self.settings.bid_order != "event_cursor":
                 return None
-        if not group:
+        if not group and (not dynamic or dynamic.active(sender, stamp)):
             self._recent[thread] = stamp
         self.counters["group" if group else "private"] += 1
         return InboundEvent(
@@ -322,12 +337,31 @@ class AgentWechatTransport:
         groups = self._groups
         verified: dict[str, str] = {}
         events = []
+        # Bound cumulative local lookup time for unsolicited contacts in a batch.
+        applicant_budget = 0.25
         for item in items:
+            started = None
             if item["kind"] == "message.committed":
                 gid = item["data"]["threadId"]
                 if gid in groups and gid not in verified and self._group(gid) == groups[gid]:
                     verified[gid] = groups[gid]
-            event = self._message(item, verified)
+                dynamic = self._dynamic_admin(gid)
+                if dynamic and not dynamic.active(gid, datetime.now(UTC)):
+                    if applicant_budget <= 0:
+                        self.counters["private_discarded"] += 1
+                        continue
+                    started = time.monotonic()
+            try:
+                event = self._message(item, verified)
+            except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
+                # An unreadable, unsolicited private message must not stall group bids.
+                if item["kind"] != "message.committed" or not self._dynamic_admin(item["data"].get("threadId")):
+                    raise
+                self.counters["private_discarded"] += 1
+                continue
+            finally:
+                if started is not None:
+                    applicant_budget -= time.monotonic() - started
             if event:
                 events.append(event)
         return events
@@ -373,7 +407,12 @@ class AgentWechatTransport:
                     verified[target] = self._group(target)
                 if verified[target] != groups[target]:
                     continue
-            elif target not in self.settings.private_ids or target != event.sender_id:
+            elif target != event.sender_id:
+                continue
+            elif dynamic := self._dynamic_admin(target):
+                if not dynamic.allow_pending(target, event.message_id, event.text, event.sent_at):
+                    continue
+            elif target not in self.settings.private_ids:
                 continue
             elif self.sessions and target in self.sessions.admins:
                 try:
@@ -391,6 +430,8 @@ class AgentWechatTransport:
             title = self._group(target) if target in self._groups else None
             return bool(title and self._groups.get(target) == title)
         recent = self._recent.get(target)
+        if dynamic := self._dynamic_admin(target):
+            return dynamic.allow_reply(task, recent)
         return target in self.settings.private_ids and (
             target in self._private
             or (recent is not None and (datetime.now(UTC) - recent).total_seconds() < 86400)
@@ -398,6 +439,8 @@ class AgentWechatTransport:
 
     def _reply_text(self, task: OutboxTask) -> str:
         route = self.settings.private_route
+        if task.target_type == "PRIVATE" and self._dynamic_admin(task.target_id):
+            return LABEL["staging"] + "\n" + task.text
         if task.target_type != "PRIVATE" or not route or isinstance(task, SessionNotice):
             return task.text
         switching = self.sessions and task.target_id in self.sessions.admins

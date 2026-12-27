@@ -475,6 +475,12 @@ class BridgeRuntime:
         contacts = response.get("privateReplyContactIds", [])
         if not isinstance(contacts, list) or len(contacts) > 100 or not all(isinstance(c, str) for c in contacts):
             raise ValueError("HEARTBEAT_INVALID_PRIVATE_CONTACTS")
+        staging_admins = getattr(self.transport, "staging_admins", None)
+        if staging_admins is not None:
+            staging_admins.sync(response.get("privateAdminContacts"))
+            if getattr(self, "_admin_count", None) != staging_admins.active_count:
+                self._admin_count = staging_admins.active_count
+                self.logger.emit("staging_admin_sync", authorized=self._admin_count)
         configure_private = getattr(self.transport, "configure_private_reply_contacts", None)
         if callable(configure_private) and "privateReplyContactIds" in response:
             configure_private(contacts)

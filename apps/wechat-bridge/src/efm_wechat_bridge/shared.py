@@ -20,6 +20,7 @@ from .config import AgentSettings, BridgeSettings
 from .private_sessions import PrivateSessions
 from .process_lock import bridge_process_lock
 from .runtime import BridgeRuntime, StructuredLogger
+from .staging_admins import StagingAdmins
 
 
 # Fail before sending a signed request if a configuration swaps the two services.
@@ -46,6 +47,7 @@ class SharedConfig(BaseModel):
     state_dir: Path
     shared_admin_ids: frozenset[str] = frozenset()
     switching_admin_ids: frozenset[str] = frozenset()
+    staging_admin_requests: StrictBool = False
     staging: Route
     production: Route
 
@@ -62,6 +64,8 @@ class SharedConfig(BaseModel):
             not self.switching_admin_ids <= self.shared_admin_ids or not a.enabled or not b.enabled
         ):
             raise ValueError("INVALID_SWITCHING_ADMINS")
+        if self.staging_admin_requests and (not a.enabled or b.private_ids):
+            raise ValueError("STAGING_ADMIN_ROUTING_CONFLICT")
         if a.device_id and a.device_id == b.device_id:
             raise ValueError("DEVICE_OVERLAP")
         used = {env.get(key) for key in (
@@ -96,7 +100,7 @@ class SharedConfig(BaseModel):
         return result
 
 
-def serve(name, settings, send_lock, stop, sessions=None):
+def serve(name, settings, send_lock, stop, sessions=None, staging_admin_requests=False):
     # A failed heartbeat or an unavailable API must not restart the other route.
     logger = StructuredLogger()
     while not stop.is_set():
@@ -104,6 +108,8 @@ def serve(name, settings, send_lock, stop, sessions=None):
         try:
             runtime = build_agent_runtime(settings, enable_send=True, send_lock=send_lock, route=name)
             runtime.transport.sessions = sessions
+            if name == "staging" and staging_admin_requests:
+                runtime.transport.staging_admins = StagingAdmins(settings.agent_wechat.own_username)
             report = runtime.doctor()
             if report.passed:
                 runtime.run_forever(stop)
@@ -143,7 +149,7 @@ def main(argv=None):
             send_lock = threading.Lock()
             for sig in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(sig, lambda *_: stop.set())
-            threads = [threading.Thread(target=serve, args=(name, settings, send_lock, stop, sessions))
+            threads = [threading.Thread(target=serve, args=(name, settings, send_lock, stop, sessions, config.staging_admin_requests))
                        for name, settings in routes.items()]
             for thread in threads:
                 thread.start()

@@ -9,6 +9,8 @@ shared_admin_ids = []
 # 可选。只填上面名单中已获准使用「切换体验环境」的管理员 ID。
 # 两条线路均须启用。体验模式闲置 30 分钟后，无前缀命令需要先重新选择环境。
 switching_admin_ids = []
+# 仅体验。新联系人私聊“帮助”申请，审批和撤销在体验后台完成。
+staging_admin_requests = false
 
 [staging]
 enabled = false
