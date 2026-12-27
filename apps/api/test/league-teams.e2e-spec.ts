@@ -177,6 +177,8 @@ describe('league-scoped team API', () => {
       expect(me.body.canOpenWorkbench).toBe(enabled);
       const entry = await request(server).get('/v1/me/workbench').set(playerAuth).expect(200);
       expect(entry.body).toEqual({ available: enabled, webViewReady: false });
+      const custom = await request(server).get('/v1/me/workbench?entry=custom').set(playerAuth).expect(200);
+      expect(custom.body).toEqual(entry.body);
     };
     await profile(false);
     await request(server).get('/v1/me/workbench').expect(401);

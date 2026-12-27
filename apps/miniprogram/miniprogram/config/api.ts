@@ -66,7 +66,7 @@ export const localWechatLoginCode = undefined
 // Only the develop and trial packages may link to the staging workbench.
 export function resolveWorkbenchUrl(version: MiniProgramEnvVersion): string {
   return version === 'develop' || version === 'trial'
-    ? 'https://efm-admin-dev-cloud1-d0g1gwk2aefd9f1e8.webapps.tcloudbase.com/mobile'
+    ? 'https://admin-dev.aixiaoxuan.top/mobile'
     : ''
 }
 export const workbenchUrl = resolveWorkbenchUrl(runtimeEnvVersion)

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, Inject, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Inject, Patch, Query, UseGuards } from '@nestjs/common';
 import type { UpdateProfileRequest } from '@efm/contracts';
 import { UpdateProfileRequestSchema } from '@efm/contracts';
 import { CurrentUser } from '../common/auth/current-user.decorator.js';
@@ -18,9 +18,9 @@ export class UsersController {
 
   @Get('workbench')
   @Header('Cache-Control', 'private, no-store')
-  async workbench(@CurrentUser() user: AuthenticatedUser) {
+  async workbench(@CurrentUser() user: AuthenticatedUser, @Query('entry') entry?: string) {
     const available = await this.users.canOpenWorkbench(user.id);
-    return { available, webViewReady: available && await this.domain.ready() };
+    return { available, webViewReady: available && await this.domain.ready(entry === 'custom' ? 'custom' : 'legacy') };
   }
 
   @Get()
