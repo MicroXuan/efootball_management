@@ -2,6 +2,15 @@ import { z } from 'zod';
 import { ResourceIdSchema } from './common.js';
 import { ExpectedVersionSchema } from './competition.js';
 
+export const WorkbenchUserSchema = z.object({
+  id: ResourceIdSchema, publicUserNo: z.string().regex(/^\d{6}$/), displayName: z.string()
+});
+export const WorkbenchUsersSchema = z.object({ items: z.array(WorkbenchUserSchema) });
+export const WorkbenchLinkRequestSchema = z.object({
+  expectedVersion: ExpectedVersionSchema,
+  userId: ResourceIdSchema.nullable()
+}).strict();
+
 const TimestampSchema = z.iso.datetime();
 
 export const AdminStatusSchema = z.enum(['ACTIVE', 'DISABLED']);
@@ -10,6 +19,7 @@ export const AdminRoleSchema = z.enum(['PLATFORM_ADMIN', 'LEAGUE_MANAGER']);
 export const AdminAccountSummarySchema = z.object({
   id: ResourceIdSchema,
   username: z.string().min(1),
+  workbenchUser: WorkbenchUserSchema.nullable().optional(),
   displayName: z.string().min(1),
   status: AdminStatusSchema,
   failedLoginCount: z.number().int().nonnegative(),

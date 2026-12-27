@@ -63,6 +63,16 @@
       <text class="chevron">›</text>
     </view>
 
+    <view wx:if="{{canOpenWorkbench}}" class="workbench-entry" role="button" bindtap="openWorkbench"
+      aria-label="管理工作台，录入比分、办理转会、审核拍卖" hover-class="workbench-entry--pressed">
+      <view class="workbench-entry__pitch" aria-hidden="true"><view class="workbench-entry__circle"></view></view>
+      <view class="workbench-entry__copy">
+        <view class="workbench-entry__title"><text>管理工作台</text><text class="workbench-entry__tag">管理员</text></view>
+        <text class="workbench-entry__detail">录入比分 · 办理转会 · 审核拍卖</text>
+      </view>
+      <text class="workbench-entry__arrow" aria-hidden="true">›</text>
+    </view>
+
     <view class="quick-actions">
       <view class="quick-actions__head">
         <view><text class="section-kicker">快捷入口</text><text class="quick-actions__title">现在要做什么</text></view>

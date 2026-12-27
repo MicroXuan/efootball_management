@@ -1,16 +1,27 @@
-import { Body, Controller, Get, Inject, Patch, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Header, Inject, Patch, UseGuards } from '@nestjs/common';
 import type { UpdateProfileRequest } from '@efm/contracts';
 import { UpdateProfileRequestSchema } from '@efm/contracts';
 import { CurrentUser } from '../common/auth/current-user.decorator.js';
 import type { CurrentUser as AuthenticatedUser } from '../common/auth/current-user.decorator.js';
 import { JwtAuthGuard } from '../common/auth/jwt-auth.guard.js';
 import { ZodValidationPipe } from '../common/validation/zod-validation.pipe.js';
+import { WorkbenchDomainService } from './workbench-domain.service.js';
 import { UsersService } from './users.service.js';
 
 @Controller('me')
 @UseGuards(JwtAuthGuard)
 export class UsersController {
-  constructor(@Inject(UsersService) private readonly users: UsersService) {}
+  constructor(
+    @Inject(UsersService) private readonly users: UsersService,
+    @Inject(WorkbenchDomainService) private readonly domain: WorkbenchDomainService
+  ) {}
+
+  @Get('workbench')
+  @Header('Cache-Control', 'private, no-store')
+  async workbench(@CurrentUser() user: AuthenticatedUser) {
+    const available = await this.users.canOpenWorkbench(user.id);
+    return { available, webViewReady: available && await this.domain.ready() };
+  }
 
   @Get()
   getCurrent(@CurrentUser() user: AuthenticatedUser) {

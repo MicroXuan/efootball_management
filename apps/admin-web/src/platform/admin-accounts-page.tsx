@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { AdminAccountSummarySchema, AdminLeagueGrantSchema, LeagueListResponseSchema, type AdminAccountSummary, type AdminLeagueGrant, type LeagueSummary } from '@efm/contracts';
 import { ApiError, adminApi, type AdminApi } from '../lib/api';
 import { formatDateTime } from '../lib/date-time';
+import { WorkbenchLinkDialog } from './workbench-link-dialog';
 import { useMutationKey } from '../lib/mutation-key';
 
 const AccountsSchema = z.object({ items: z.array(AdminAccountSummarySchema) });
@@ -18,6 +19,7 @@ export function AdminAccountsPage({ api = adminApi }: { api?: AdminApi }) {
   const [loading, setLoading] = useState(true);
   const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [linkTarget, setLinkTarget] = useState<AdminAccountSummary>();
   const [resetTarget, setResetTarget] = useState<AdminAccountSummary | null>(null);
   const [resetPasswordValue, setResetPasswordValue] = useState('');
   const [accountForm] = Form.useForm<AccountFields>();
@@ -107,13 +109,18 @@ export function AdminAccountsPage({ api = adminApi }: { api?: AdminApi }) {
     } finally { setPending(null); }
   };
   return <div className="page-stack">
-    <header className="workspace-page-title"><div><span className="section-kicker">平台管理</span><h1>账号管理</h1><p>管理登录状态、密码与联赛授权范围。</p></div></header>
+    <header className="workspace-page-title"><div><span className="section-kicker">平台管理</span><h1>账号管理</h1><p>管理登录状态、小程序关联与联赛授权范围。</p></div></header>
     <Card title="账号管理" className="data-card">
       {error ? <Alert role="alert" type="error" showIcon title={error} /> : null}
-      {loading ? <div className="loading-block"><Spin /></div> : accounts.length ? <Table rowKey="id" pagination={{ pageSize: 10, showSizeChanger: true, pageSizeOptions: [10, 20, 50] }} dataSource={accounts} columns={[
+      {loading ? <div className="loading-block"><Spin /></div> : accounts.length ? <Table rowKey="id" scroll={{ x: 940 }} pagination={{ pageSize: 10, showSizeChanger: true, pageSizeOptions: [10, 20, 50] }} dataSource={accounts} columns={[
         { title: '账号', dataIndex: 'username' }, { title: '显示名称', dataIndex: 'displayName' },
         { title: '状态', dataIndex: 'status', render: (value) => <Tag color={value === 'ACTIVE' ? 'success' : 'error'}>{value === 'ACTIVE' ? '启用' : '停用'}</Tag> },
         { title: '联赛权限', render: (_, row) => <Space wrap>{(grantsByAdmin[row.id] ?? []).length ? (grantsByAdmin[row.id] ?? []).map((grant) => <Tag key={grant.id} closable={!pending} onClose={(event) => { event.preventDefault(); void revoke(grant); }} closeIcon={<span aria-label={`撤销 ${grant.leagueName}`}>×</span>}>{grant.leagueName}</Tag>) : '暂无授权'}</Space> },
+        { title: '小程序用户', width: 152, render: (_, row) => <div style={{ overflowWrap: 'anywhere' }}>
+          {row.workbenchUser && <div>{row.workbenchUser.displayName} · {row.workbenchUser.publicUserNo}</div>}
+          <Button type="link" style={{ padding: 0 }} disabled={Boolean(pending) || (!row.workbenchUser && row.status !== 'ACTIVE')}
+            onClick={() => setLinkTarget(row)}>{row.workbenchUser ? '解除关联' : '关联小程序用户'}</Button>
+        </div> },
         { title: '上次登录', dataIndex: 'lastLoginAt', render: (value) => value ? formatDateTime(value) : '尚未登录' },
         { title: '操作', render: (_, row) => <Space><Button size="small" loading={pending === `status:${row.id}`} disabled={Boolean(pending)} onClick={() => void toggleStatus(row)}>{row.status === 'ACTIVE' ? '停用' : '启用'}</Button><Button size="small" disabled={Boolean(pending)} onClick={() => { passwordKey.reset(); setResetPasswordValue(''); setResetTarget(row); }}>重置密码</Button></Space> }
       ]} /> : <Empty description="暂无管理员" />}
@@ -126,6 +133,7 @@ export function AdminAccountsPage({ api = adminApi }: { api?: AdminApi }) {
         <Form.Item label="管理员" name="adminId" rules={[{ required: true }]}><Select options={accounts.map((item) => ({ value: item.id, label: `${item.displayName} (${item.username})` }))} /></Form.Item><Form.Item label="联赛" name="leagueId" rules={[{ required: true }]}><Select options={leagues.filter((league) => !(grantsByAdmin[selectedGrantAdminId] ?? []).some((grant) => grant.leagueId === league.id)).map((item) => ({ value: item.id, label: item.name }))} /></Form.Item><Button type="primary" htmlType="submit" loading={pending === 'grant'} disabled={Boolean(pending)}>添加授权</Button>
       </Form></Card>
     </div>
+    {linkTarget && <WorkbenchLinkDialog account={linkTarget} api={api} close={() => setLinkTarget(undefined)} reload={load}/>}
     <Modal title={`重置密码 · ${resetTarget?.displayName ?? ''}`} open={Boolean(resetTarget)} footer={null} onCancel={() => setResetTarget(null)} destroyOnHidden>
       <label className="modal-field-label" htmlFor="reset-admin-password">新密码</label>
       <Input.Password id="reset-admin-password" value={resetPasswordValue} status={resetPasswordValue.length > 0 && resetPasswordValue.length < 8 ? 'error' : undefined} onChange={(event) => { passwordKey.reset(); setResetPasswordValue(event.target.value); }} />

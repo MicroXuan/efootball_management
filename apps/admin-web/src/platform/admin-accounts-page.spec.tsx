@@ -78,3 +78,30 @@ it('refreshes the reset target version after a password conflict', async () => {
   await waitFor(() => expect(screen.getByText('最新管理员')).toBeInTheDocument());
   expect(screen.getByText(/重置密码 · 最新管理员/)).toBeInTheDocument();
 });
+
+it('requires an explicit user selection and separate confirmation to link and unlink', async () => {
+  const person = { id: league.id, displayName: '同名用户', publicUserNo: '145678' };
+  let current = { ...account, workbenchUser: null as typeof person | null };
+  const writes: unknown[] = [];
+  const request = vi.fn(async (path: string, options?: { method?: string; body?: { userId: string | null } }) => {
+    if (path === '/v1/admin/accounts') return { items: [current] };
+    if (path.endsWith('/workbench-users?q=145678')) return { items: [person] };
+    if (path.endsWith('/workbench-user') && options?.method === 'PATCH') {
+      writes.push(options.body);
+      current = { ...current, version: current.version + 1, workbenchUser: options.body?.userId ? person : null };
+      return { linked: !!current.workbenchUser };
+    }
+    return { items: [] };
+  });
+  render(<AdminAccountsPage api={{ request } as unknown as AdminApi} />);
+  await userEvent.click(await screen.findByRole('button', { name: '关联小程序用户' }));
+  expect(screen.getByRole('button', { name: '确认关联' })).toBeDisabled();
+  await userEvent.type(screen.getByLabelText('用户编号或昵称'), '145678{enter}');
+  await userEvent.click(await screen.findByRole('button', { name: /同名用户/ }));
+  expect(writes).toEqual([]);
+  await userEvent.click(screen.getByRole('button', { name: '确认关联' }));
+  await userEvent.click(await screen.findByRole('button', { name: '解除关联' }));
+  expect(writes).toEqual([{ userId: person.id, expectedVersion: 1 }]);
+  await userEvent.click(screen.getByRole('button', { name: '确认解除' }));
+  await waitFor(() => expect(writes[1]).toEqual({ userId: null, expectedVersion: 2 }));
+});

@@ -586,6 +586,7 @@ enum PlayerAuctionBidChannel {
 }
 
 model User {
+  adminWorkbenchLink               AdminWorkbenchLink?
   id                               String                                 @id @default(uuid()) @db.Char(36)
   wechatOpenId                     String                                 @unique @map("wechat_open_id") @db.VarChar(128)
   wechatUnionId                    String?                                @unique @map("wechat_union_id") @db.VarChar(128)
@@ -733,7 +734,18 @@ model PublicUserNumberSequence {
   @@map("public_user_number_sequences")
 }
 
+model AdminWorkbenchLink {
+  adminId   String       @id @map("admin_id") @db.Char(36)
+  userId    String       @unique(map: "admin_workbench_links_user_unique") @map("user_id") @db.Char(36)
+  createdAt DateTime     @default(now()) @map("created_at")
+  admin     AdminAccount @relation(fields: [adminId], references: [id], onDelete: Cascade)
+  user      User         @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("admin_workbench_links")
+}
+
 model AdminAccount {
+  workbenchLink                  AdminWorkbenchLink?
   wechatAdminContacts WechatAdminContact[]
   id                             String                              @id @default(uuid()) @db.Char(36)
   username                       String                              @unique @db.VarChar(64)

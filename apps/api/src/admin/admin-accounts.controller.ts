@@ -9,6 +9,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   UseGuards
 } from '@nestjs/common';
 import {
@@ -18,6 +19,7 @@ import {
   ResetAdminPasswordRequestSchema,
   ResourceIdSchema,
   UpdateAdminAccountRequestSchema,
+  WorkbenchLinkRequestSchema,
   type CreateAdminAccountRequest,
   type CreateAdminLeagueGrantRequest,
   type ResetAdminPasswordRequest,
@@ -43,6 +45,24 @@ export class AdminAccountsController {
   @Get()
   list() {
     return this.accounts.list();
+  }
+
+  @Get('workbench-users')
+  searchWorkbenchUsers(
+    @CurrentAdmin() admin: CurrentAdminIdentity,
+    @Query('q', new ZodValidationPipe(z.string().trim().min(1).max(32))) q: string
+  ) {
+    return this.accounts.searchWorkbenchUsers(admin.id, q);
+  }
+
+  @Patch(':adminId/workbench-user')
+  setWorkbenchUser(
+    @CurrentAdmin() admin: CurrentAdminIdentity,
+    @Param('adminId', new ZodValidationPipe(ResourceIdSchema)) adminId: string,
+    @Headers('idempotency-key') key: string | undefined,
+    @Body(new ZodValidationPipe(WorkbenchLinkRequestSchema)) body: z.infer<typeof WorkbenchLinkRequestSchema>
+  ) {
+    return this.accounts.setWorkbenchUser(admin.id, adminId, body, this.key(key));
   }
 
   @Post()

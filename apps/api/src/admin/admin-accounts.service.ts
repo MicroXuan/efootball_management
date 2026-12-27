@@ -1,4 +1,4 @@
-import { ConflictException, Inject, Injectable } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Optional } from '@nestjs/common';
 import type {
   CreateAdminAccountRequest,
   CreateAdminLeagueGrantRequest,
@@ -9,6 +9,7 @@ import { PasswordService } from '../admin-auth/password.service.js';
 import type { AdminAccount, AdminLeagueRole, League } from '../generated/prisma/client.js';
 import { Prisma } from '../generated/prisma/client.js';
 import { PrismaService } from '../database/prisma.service.js';
+import { ADMIN_LOOKUP_RATE_LIMITER, type AdminLookupRateLimiter } from './admin-user-lookup.service.js';
 import { AdminError } from './admin.errors.js';
 import { AdminMutationReceiptService } from './admin-mutation-receipt.service.js';
 import { AuditLogService } from './audit-log.service.js';
@@ -19,14 +20,60 @@ export class AdminAccountsService {
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(PasswordService) private readonly passwords: PasswordService,
     @Inject(AdminMutationReceiptService) private readonly receipts: AdminMutationReceiptService,
-    @Inject(AuditLogService) private readonly audit: AuditLogService
+    @Inject(AuditLogService) private readonly audit: AuditLogService,
+    @Optional() @Inject(ADMIN_LOOKUP_RATE_LIMITER) private readonly limiter?: AdminLookupRateLimiter
   ) {}
 
   async list() {
     const accounts = await this.prisma.adminAccount.findMany({
+      include: { workbenchLink: { select: { user: { select: { id: true, displayName: true, publicUserNo: true } } } } },
       orderBy: [{ createdAt: 'desc' }, { id: 'asc' }]
     });
-    return { items: accounts.map((account) => this.account(account)) };
+    return { items: accounts.map(account => ({ ...this.account(account), workbenchUser: account.workbenchLink?.user ?? null })) };
+  }
+
+  async searchWorkbenchUsers(actor: string, q: string) {
+    await this.limiter?.consume(actor);
+    const items = await this.prisma.user.findMany({
+      where: { status: 'ACTIVE',
+        ...(/^\d{6}$/.test(q) ? { publicUserNo: q } : { publicUserNo: { not: null }, displayName: { contains: q.replace(/[\\%_]/g, '\\$&') } }) },
+      select: { id: true, displayName: true, publicUserNo: true },
+      orderBy: { publicUserNo: 'asc' }, take: 10
+    });
+    return { items };
+  }
+
+  async setWorkbenchUser(actor: string, adminId: string, input: { userId: string | null; expectedVersion: number }, key: string) {
+    const conflict = () => new AdminError('WORKBENCH_USER_TAKEN', 'An existing association must be removed first', 409);
+    try {
+      return await this.receipts.execute(actor, `admin.workbench.user:${adminId}`, key, async tx => {
+        const changed = await tx.adminAccount.updateMany({
+          where: { id: adminId, version: input.expectedVersion, ...(input.userId ? { status: 'ACTIVE' as const } : {}) },
+          data: { version: { increment: 1 } }
+        });
+        if (!changed.count) throw this.versionOrMissing();
+        const previous = await tx.adminWorkbenchLink.findUnique({ where: { adminId } });
+        if (input.userId) {
+          if (previous) throw conflict();
+          const active = await tx.user.findFirst({
+            where: { id: input.userId, status: 'ACTIVE', publicUserNo: { not: null } }, select: { id: true }
+          });
+          if (!active) throw new AdminError('PUBLIC_USER_NOT_FOUND', 'Active user not found', 404);
+          await tx.adminWorkbenchLink.create({ data: { adminId, userId: active.id } });
+        } else {
+          if (!previous) throw this.versionOrMissing();
+          await tx.adminWorkbenchLink.delete({ where: { adminId } });
+        }
+        await this.audit.record(tx, {
+          actorAdminId: actor, action: input.userId ? 'admin.workbench.link' : 'admin.workbench.unlink',
+          resourceType: 'AdminAccount', resourceId: adminId, metadata: { userId: input.userId ?? previous?.userId }
+        });
+        return { linked: !!input.userId };
+      }, input);
+    } catch (err) {
+      if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') throw conflict();
+      throw err;
+    }
   }
 
   async listLeagueGrants(adminId: string) {

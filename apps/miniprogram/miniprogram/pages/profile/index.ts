@@ -1,3 +1,4 @@
+import { workbenchUrl } from '../../config/api'
 import type { CurrentUserResponse } from '@efm/contracts'
 import { featureFlags } from '../../config/features'
 import { ApiError, api } from '../../services/api'
@@ -27,6 +28,7 @@ Page({
     loggedIn: false,
     currentUser: null as CurrentUserResponse | null,
     features: featureFlags,
+    canOpenWorkbench: false,
     profile: profileView(null, []) as ProfileView,
     editingName: false,
     displayNameDraft: '',
@@ -45,6 +47,7 @@ Page({
 
   async loadPage(showLoading = true) {
     const currentVersion = ++loadVersion
+    this.setData({ canOpenWorkbench: false })
     if (showLoading) this.setData({ state: 'loading', errorMessage: '' })
     const loggedIn = Boolean(session.getAccessToken())
     if (!loggedIn) {
@@ -60,6 +63,7 @@ Page({
       if (currentVersion !== loadVersion) return
       this.setData({
         state: 'loaded', errorMessage: '', loggedIn: true,
+        canOpenWorkbench: !!workbenchUrl && user.canOpenWorkbench === true,
         currentUser: user, profile: profileView(user, teams.items),
       })
       const actionCenter = await actionCenterPromise
@@ -82,6 +86,11 @@ Page({
 
   async login() {
     await completeProfileLogin(this, () => auth.login(), errorCopy)
+  },
+
+  openWorkbench() {
+    if (!this.data.canOpenWorkbench || !this.data.loggedIn || !session.getAccessToken() || !workbenchUrl) return
+    wx.navigateTo({ url: '/pages/admin-workbench/index' })
   },
 
   copyUserNo() {

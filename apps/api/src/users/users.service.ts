@@ -6,9 +6,20 @@ import { PrismaService } from '../database/prisma.service.js';
 export class UsersService {
   constructor(@Inject(PrismaService) private readonly prisma: PrismaService) {}
 
+  async canOpenWorkbench(userId: string) {
+    const link = await this.prisma.adminWorkbenchLink.findFirst({
+      where: { userId, user: { status: 'ACTIVE' }, admin: { status: 'ACTIVE', OR: [
+        { platformRole: 'PLATFORM_ADMIN' },
+        { leagueRoles: { some: { role: 'LEAGUE_MANAGER', revokedAt: null, league: { isDeleted: false } } } }
+      ] } },
+      select: { adminId: true }
+    });
+    return !!link;
+  }
+
   async getCurrent(userId: string): Promise<CurrentUserResponse> {
     const user = await this.prisma.user.findUniqueOrThrow({ where: { id: userId } });
-    return this.response(user);
+    return { ...this.response(user), canOpenWorkbench: await this.canOpenWorkbench(userId) };
   }
 
   async updateCurrent(userId: string, input: UpdateProfileRequest): Promise<CurrentUserResponse> {
@@ -20,7 +31,7 @@ export class UsersService {
         region: input.region
       }
     });
-    return this.response(user);
+    return { ...this.response(user), canOpenWorkbench: await this.canOpenWorkbench(userId) };
   }
 
   private response(user: {

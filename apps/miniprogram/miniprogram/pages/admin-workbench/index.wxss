@@ -1,0 +1,11 @@
+page { background:#0e1417; color:#f3f7f4; }
+.workbench { padding:48rpx 28rpx; }
+.sheet { border-radius:26rpx; padding:36rpx; background:linear-gradient(140deg,#203e34,#151d21 64%); border:2rpx solid #3b5949; }
+.kicker,.title,.body { display:block; }
+.kicker { font-size:23rpx; color:#b6f13a; font-weight:700; }
+.title { font-size:40rpx; font-weight:800; margin-top:12rpx; }
+.body { margin:24rpx 0 36rpx; font-size:28rpx; line-height:1.7; color:#d2ded8; }
+.primary,.secondary { display:flex; align-items:center; justify-content:center; text-align:center; min-width:0; min-height:100rpx; padding:16rpx; box-sizing:border-box; border-radius:16rpx; font-size:29rpx; font-weight:750; }
+.primary { color:#101b13; background:#b6f13a; }
+.secondary { color:#e1eddc; border:2rpx solid #45604e; margin-top:20rpx; }
+.workbench-busy { opacity:.58; }

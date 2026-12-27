@@ -7,6 +7,7 @@ import { GAME_ACCOUNT_USAGE_PORT } from './game-account-usage.port.js';
 import { GameAccountsController } from './game-accounts.controller.js';
 import { GameAccountsService } from './game-accounts.service.js';
 import { UsersController } from './users.controller.js';
+import { WorkbenchDomainService } from './workbench-domain.service.js';
 import { UsersService } from './users.service.js';
 
 @Module({
@@ -14,6 +15,7 @@ import { UsersService } from './users.service.js';
   controllers: [UsersController, GameAccountsController],
   providers: [
     UsersService,
+    WorkbenchDomainService,
     GameAccountsService,
     JwtAuthGuard,
     JwtService,

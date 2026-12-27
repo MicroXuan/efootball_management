@@ -14,7 +14,8 @@ export const CurrentUserSchema = z.object({
   avatarUrl: z.string().nullable(),
   region: z.string().nullable(),
   status: z.literal('ACTIVE'),
-  profileComplete: z.boolean()
+  profileComplete: z.boolean(),
+  canOpenWorkbench: z.boolean().optional()
 });
 
 export type UpdateProfileRequest = z.infer<typeof UpdateProfileRequestSchema>;

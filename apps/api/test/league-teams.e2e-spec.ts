@@ -165,6 +165,49 @@ describe('league-scoped team API', () => {
   const adminAuth = () => ({ Authorization: `Bearer ${managerToken}` });
   const key = () => randomUUID();
 
+  it('scopes mini program shortcuts, makes association exclusive and never grants an admin session', async () => {
+    const server = app.getHttpServer();
+    const login = await request(server).post('/v1/admin/auth/login')
+      .send({ username: `team-platform-${suffix}`, password: 'platform-password-123' }).expect(200);
+    const auth = { Authorization: 'Bearer ' + login.body.accessToken };
+    const playerAuth = { Authorization: 'Bearer ' + playerToken };
+    const target = '/v1/admin/accounts/' + managerId + '/workbench-user';
+    const profile = async (enabled: boolean) => {
+      const me = await request(server).get('/v1/me').set(playerAuth).expect(200);
+      expect(me.body.canOpenWorkbench).toBe(enabled);
+      const entry = await request(server).get('/v1/me/workbench').set(playerAuth).expect(200);
+      expect(entry.body).toEqual({ available: enabled, webViewReady: false });
+    };
+    await profile(false);
+    await request(server).get('/v1/me/workbench').expect(401);
+    await request(server).get('/v1/admin/accounts/workbench-users?q=612345').set(adminAuth()).expect(403);
+    await request(server).patch(target).set(adminAuth()).send({ expectedVersion: 1, userId: playerId }).expect(403);
+    for (const q of ['612345','球队验证']) {
+      const users = await request(server).get('/v1/admin/accounts/workbench-users').query({ q }).set(auth).expect(200);
+      expect(users.body.items).toEqual([{ id: playerId, publicUserNo: '612345', displayName: '球队验证用户' }]);
+    }
+    const change = (expectedVersion: number, userId: string | null, k = key(), path = target) =>
+      request(server).patch(path).set(auth).set('Idempotency-Key', k).send({ expectedVersion, userId });
+    const k = key();
+    await change(1, playerId, k).expect(200);
+    await change(1, playerId, k).expect(200);
+    await profile(true);
+    await request(server).get('/v1/admin/accounts').set(playerAuth).expect(401);
+    const list = await request(server).get('/v1/admin/accounts').set(auth).expect(200);
+    expect(list.body.items.find((a: {id:string}) => a.id === managerId).workbenchUser.publicUserNo).toBe('612345');
+    await change(1, playerId, key(), '/v1/admin/accounts/' + platformId + '/workbench-user').expect(409);
+    await change(2, secondUserId).expect(409);
+    await change(1, null).expect(409);
+    const where = { adminId: managerId, leagueId: leagueIds[0]! };
+    await prisma.adminLeagueRole.updateMany({ where, data: { revokedAt: new Date() } });
+    await profile(false);
+    await prisma.adminLeagueRole.updateMany({ where, data: { revokedAt: null } });
+    await profile(true);
+    await change(2, null).expect(200);
+    await profile(false);
+    expect(await prisma.auditLog.count({ where: { actorAdminId: platformId, action: { startsWith: 'admin.workbench.' } } })).toBe(2);
+  });
+
   it('enforces manager scope and exposes independent user teams with immutable season snapshots', async () => {
     const first = await request(app.getHttpServer())
       .post(`/v1/admin/leagues/${leagueIds[0]}/teams`)
