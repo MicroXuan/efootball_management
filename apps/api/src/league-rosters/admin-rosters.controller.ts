@@ -98,6 +98,14 @@ export class AdminRostersController {
     return this.rosterTransactions.release(body, admin.id);
   }
 
+  @Post('transfers/preview')
+  previewTransfer(
+    @CurrentAdmin() admin: CurrentAdminIdentity,
+    @Body(new ZodValidationPipe(TransferPlayerRequestSchema)) body: TransferPlayerRequest
+  ) {
+    return this.rosterTransactions.previewTransfer(body, admin.id);
+  }
+
   @Post('transfers')
   transfer(
     @CurrentAdmin() admin: CurrentAdminIdentity,

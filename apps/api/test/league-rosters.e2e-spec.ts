@@ -411,9 +411,7 @@ describe('atomic league roster API', () => {
       .post('/v1/admin/roster/acquisitions').set(auth())
       .send(acquisition(f.season.id, f.teams[0]!.id, player.card.id))
       .expect(201);
-    const transferred = await request(app.getHttpServer())
-      .post('/v1/admin/roster/transfers').set(auth())
-      .send({
+    const transfer = {
         seasonId: f.season.id,
         ownershipId: acquired.body.ownership.id,
         targetLeagueTeamId: f.teams[1]!.id,
@@ -421,7 +419,16 @@ describe('atomic league roster API', () => {
         expectedVersion: 1,
         idempotencyKey: randomUUID(),
         reason: 'E2E transfer'
-      })
+      };
+    const preview = await request(app.getHttpServer()).post('/v1/admin/roster/transfers/preview')
+      .set(auth()).send(transfer).expect(201);
+    expect(preview.body).toMatchObject({ transactionFeeMinor: expect.any(Number), newSalaryMinor: expect.any(Number) });
+    await request(app.getHttpServer()).post('/v1/admin/roster/transfers').set(auth())
+      .send({ ...transfer, expectedCost: { ...preview.body, newSalaryMinor: preview.body.newSalaryMinor + 1 } }).expect(409);
+    const unchanged = await prisma.leaguePlayerOwnership.findUniqueOrThrow({ where: { id: transfer.ownershipId } });
+    expect(unchanged).toMatchObject({ leagueTeamId: f.teams[0]!.id, version: 1 });
+    const transferred = await request(app.getHttpServer()).post('/v1/admin/roster/transfers')
+      .set(auth()).send({ ...transfer, expectedCost: preview.body })
       .expect(201);
     expect(() => RosterMutationResponseSchema.parse(transferred.body)).not.toThrow();
     const upgraded = await request(app.getHttpServer())

@@ -107,3 +107,58 @@
   .mobile-header { gap: 8px; }
   .mobile-header h1 { font-size: 22px; }
 }
+
+/* Handheld actions use the same touch target sizes in the workbench and modal portals. */
+.mobile-workbench { box-sizing: border-box; padding-top: 16px; }
+.mobile-workbench .mobile-header { margin-bottom: 14px; }
+.mobile-workbench .mobile-header > div, .mobile-section-heading h3 { min-width: 0; overflow-wrap: anywhere; }
+.mobile-workbench .mobile-header .ant-btn { flex-shrink: 0; min-height: 44px; }
+.mobile-header + .mw-info { margin-bottom: 14px; }
+.mobile-league-picker { grid-template-columns: auto minmax(0,1fr); align-items:center; padding:10px 14px; }
+.mobile-workbench label.mobile-season-picker { display:grid; grid-template-columns:auto minmax(0,1fr); align-items:center; }
+.mobile-workbench .mobile-section-heading { margin:16px 0 10px; }
+.mobile-section-heading .ant-btn { min-height:44px; }
+.mobile-workbench .mobile-bottom-nav { gap:4px; }
+.mobile-bottom-nav a { flex-direction:column; gap:3px; padding:5px 0; line-height:1.35; font-size:12px; }
+.mobile-bottom-nav svg { width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; }
+.mw-fast, .mw-row { display:flex; align-items:center; justify-content:space-between; gap:12px; width:100%; min-width:0; padding:15px; background:white; color:#182126; border:1px solid #d8e0e4; border-radius:14px; text-align:left; font:inherit; cursor:pointer; }
+.mw-fast { background:linear-gradient(120deg,#152932,#27423b); border:none; color:#fff; position:relative; overflow:hidden; }
+.mw-fast::before { content:''; position:absolute; right:42px; top:50%; height:110px; width:110px; border:1px solid #ffffff23; border-radius:50%; transform:translateY(-50%); }
+.mw-fast b { display:grid; place-items:center; width:42px; height:42px; border-radius:50%; font-size:22px; background:#b6f13a; color:#172322; }
+.mw-fast span, .mw-row span:first-child { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
+.mw-fast strong { font-size:19px; }
+.mw-fast small { font-size:13px; color:#d3e4df; }
+.mw-row span:last-child { flex-shrink:0; color:#466016; font-size:13px; }
+.mw-row small, .mw-info small, .mw-fixture small { color:#56666c; font-size:12px; }
+.mw-info { display:grid; gap:8px; overflow-wrap:anywhere; font-size:14px; line-height:1.6; }
+.mw-info a, .mw-info summary { display:flex; align-items:center; min-height:44px; color:#466016; cursor:pointer; }
+.mw-info summary::after { content:'＋'; margin-left:auto; }
+.mw-info details[open] summary::after { content:'－'; }
+.mw-info details p { margin:4px 0; padding:8px 0; border-top:1px solid #e5ebea; }
+.mw-actions, .mw-paste, .mw-filters { display:flex; align-items:center; gap:8px; min-width:0; }
+.mw-actions:empty { display:none; }
+.mw-actions .ant-btn { flex:1 1 0; min-width:0; height:auto; min-height:44px; padding:8px 2px; margin:0 !important; white-space:normal; font-size:13px; }
+.mw-actions .ant-btn > span { min-width:0; line-height:1.45; overflow-wrap:anywhere; }
+.mw-paste input { flex:1; }
+.mw-paste .ant-btn { min-height:44px; flex:0 0 auto; }
+.mw-filters select { flex:1 1 0; }
+.mobile-modal .mobile-editor select { width:100%; max-width:100%; min-width:0; min-height:44px; border:1px solid #bdcbd0; border-radius:10px; background:#fff; font:inherit; font-size:16px; padding:8px 6px; text-overflow:ellipsis; }
+.mw-fixture { border-top:1px solid #d8e0e4; padding:9px 0; display:grid; gap:8px; }
+.mw-fixture > div:first-of-type { display:grid; grid-template-columns:minmax(0,1fr) 44px 8px 44px minmax(0,1fr); text-align:center; align-items:center; gap:4px; }
+.mw-fixture span { font-size:13px; overflow-wrap:anywhere; }
+.mobile-modal .mw-fixture input, .mw-fixture b { text-align:center; font-size:19px; padding:5px 0; min-height:44px; }
+.mobile-modal .mw-quick { gap:10px; }
+.mobile-modal:has(.mw-quick) .ant-modal-body { max-height:calc(100dvh - 200px - env(safe-area-inset-top) - env(safe-area-inset-bottom)); }
+.mw-quick > [role=alert] { color:#9c420c; }
+.mw-ranking { width:100%; text-align:left; font-size:13px; margin-top:15px; background:#fff; border-collapse:collapse; }
+.mw-ranking th, .mw-ranking td { padding:12px 5px; border-bottom:1px solid #d8e0e4; white-space:nowrap; }
+.mw-ranking :is(th,td):nth-child(2) { white-space:normal; overflow-wrap:anywhere; width:48%; }
+@media(max-width:360px) {
+  .mw-actions { gap:4px; }
+  .mw-actions .ant-btn { font-size:12px; }
+  .mw-info .mobile-match-meta h3 { font-size:16px; }
+  .mw-paste input { padding-inline:6px; }
+}
+
+.mw-fast { margin-bottom:12px; }
+.mobile-section .mobile-filters { margin-top:0; }

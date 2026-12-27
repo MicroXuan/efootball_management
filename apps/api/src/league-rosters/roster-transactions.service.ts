@@ -11,6 +11,7 @@ import {
   type ReleasePlayerRequest,
   type RosterMutationOwnership,
   type RosterMutationResponse,
+  type TransferCostPreview,
   type TransferPlayerRequest,
   type UpdateRosterLifecycleRequest,
   type UpgradePlayerCardRequest
@@ -36,6 +37,10 @@ type AppliedTransactionFee = {
   transactionFeeMinor: number;
   transactionFeeRuleVersionId: string | null;
 };
+
+class TransferPreviewRollback extends Error {
+  constructor(readonly cost: TransferCostPreview) { super('Rollback transfer preview'); }
+}
 
 @Injectable()
 export class RosterTransactionsService {
@@ -347,7 +352,7 @@ export class RosterTransactionsService {
       }, input);
   }
 
-  async transfer(raw: TransferPlayerRequest, adminId: string, at = new Date()) {
+  private async authorizeTransfer(raw: TransferPlayerRequest, adminId: string) {
     const input = TransferPlayerRequestSchema.parse(raw);
     await this.visibility.requireVisible({ type: 'OWNERSHIP', id: input.ownershipId });
     await this.visibility.requireVisible({ type: 'SEASON', id: input.seasonId });
@@ -356,59 +361,92 @@ export class RosterTransactionsService {
     await this.loadScope(input.seasonId, input.targetLeagueTeamId);
     await this.authorization.requireLeagueManager(adminId, current.leagueId);
     await this.authorizeManualFee(adminId, input.manualTransactionFeeMinor);
+    return input;
+  }
+
+  async previewTransfer(raw: TransferPlayerRequest, adminId: string, at = new Date()) {
+    const input = await this.authorizeTransfer(raw, adminId);
+    try {
+      return await this.prisma.$transaction(async (tx) => {
+        const { cost } = await this.prepareTransfer(tx, input, at);
+        // Even valuation snapshot synchronization must leave no writes during preview.
+        throw new TransferPreviewRollback(cost);
+      });
+    } catch (error) {
+      if (error instanceof TransferPreviewRollback) return error.cost;
+      throw error;
+    }
+  }
+
+  async transfer(raw: TransferPlayerRequest, adminId: string, at = new Date()) {
+    const input = await this.authorizeTransfer(raw, adminId);
     return this.receipts.execute(adminId, 'ROSTER_PLAYER_TRANSFER', input.idempotencyKey,
       (tx) => this.transferWithClient(tx, input, adminId, at), input);
   }
 
+  private async prepareTransfer(tx: Prisma.TransactionClient, input: TransferPlayerRequest, at: Date) {
+    const current = await tx.leaguePlayerOwnership.findUniqueOrThrow({ where: { id: input.ownershipId } });
+    const targetScope = await this.loadScopeWithClient(tx, input.seasonId, input.targetLeagueTeamId);
+    if (current.leagueId !== targetScope.leagueId) {
+      throw new LeagueRosterError('ROSTER_SCOPE_MISMATCH', 'Transfer teams belong to different leagues', 409);
+    }
+    await this.valuationSnapshots.synchronizeSeasonBeforeRosterMutation(tx, input.seasonId);
+    await this.locks.lockTeams(tx, [current.leagueTeamId, input.targetLeagueTeamId]);
+    await this.locks.lockOwnership(tx, current.leagueId, current.footballPlayerId);
+    await this.transferWindows.requireAllowedWithClient(tx, input.seasonId, 'TRANSFER', at);
+    const locked = await tx.leaguePlayerOwnership.findUniqueOrThrow({
+      where: { id: input.ownershipId }
+    });
+    this.assertMutableOwnership(locked, input.expectedVersion);
+    if (locked.leagueTeamId !== current.leagueTeamId) {
+      throw new LeagueRosterError('VERSION_CONFLICT', 'Roster entry team has changed', 409);
+    }
+    if (locked.leagueTeamId === input.targetLeagueTeamId) {
+      throw new LeagueRosterError('ROSTER_TRANSFER_SAME_TEAM', 'Target team must be different', 409);
+    }
+
+    const targetRoster = await this.rosterAggregate(tx, input.targetLeagueTeamId);
+    if (targetRoster.rosterCount >= MAX_ROSTER_SIZE) {
+      throw new LeagueRosterError('TEAM_ROSTER_FULL', 'Target team roster is full', 409, {
+        rosterCount: targetRoster.rosterCount,
+        rosterLimit: MAX_ROSTER_SIZE
+      });
+    }
+    const quote = await this.salaryRules.quoteWithClient(
+      tx,
+      locked.leagueId,
+      locked.maxOverallSnapshot,
+      at
+    );
+    const projectedSalaryMinor = targetRoster.salaryMinor + quote.salaryMinor;
+    const targetSalaryCapMinor = await this.teamSalaryCaps.requireWithClient(tx, input.targetLeagueTeamId);
+    const sourceSalaryCapMinor = await this.teamSalaryCaps.readWithClient(tx, locked.leagueTeamId) ?? 0;
+    if (projectedSalaryMinor > targetSalaryCapMinor) {
+      throw this.salaryCapExceeded(
+        targetRoster.salaryMinor,
+        quote.salaryMinor,
+        projectedSalaryMinor,
+        targetSalaryCapMinor
+      );
+    }
+
+    const fee = input.amountMinor === null ? null : await this.feeQuote(
+      tx, locked.leagueId, locked.footballPlayerId, input.manualTransactionFeeMinor, at
+    );
+    const cost = {
+      transactionFeeMinor: fee?.transactionFeeMinor ?? 0, newSalaryMinor: quote.salaryMinor,
+      projectedSalaryMinor, salaryCapMinor: targetSalaryCapMinor
+    };
+    return { locked, targetRoster, quote, projectedSalaryMinor, targetSalaryCapMinor, sourceSalaryCapMinor, fee, cost };
+  }
+
   async transferWithClient(tx: Prisma.TransactionClient, input: TransferPlayerRequest, adminId: string, at = new Date()) {
-        const current = await tx.leaguePlayerOwnership.findUniqueOrThrow({ where: { id: input.ownershipId } });
-        const targetScope = await this.loadScopeWithClient(tx, input.seasonId, input.targetLeagueTeamId);
-        if (current.leagueId !== targetScope.leagueId) {
-          throw new LeagueRosterError('ROSTER_SCOPE_MISMATCH', 'Transfer teams belong to different leagues', 409);
+        const { locked, targetRoster, quote, projectedSalaryMinor, targetSalaryCapMinor, sourceSalaryCapMinor, fee, cost }
+          = await this.prepareTransfer(tx, input, at);
+        const expected = input.expectedCost;
+        if (expected && (Object.keys(cost) as (keyof TransferCostPreview)[]).some(key => expected[key] !== cost[key])) {
+          throw new LeagueRosterError('TRANSFER_COST_CHANGED', 'Transfer cost changed, please preview again', 409);
         }
-        await this.valuationSnapshots.synchronizeSeasonBeforeRosterMutation(tx, input.seasonId);
-        await this.locks.lockTeams(tx, [current.leagueTeamId, input.targetLeagueTeamId]);
-        await this.locks.lockOwnership(tx, current.leagueId, current.footballPlayerId);
-        await this.transferWindows.requireAllowedWithClient(tx, input.seasonId, 'TRANSFER', at);
-        const locked = await tx.leaguePlayerOwnership.findUniqueOrThrow({
-          where: { id: input.ownershipId }
-        });
-        this.assertMutableOwnership(locked, input.expectedVersion);
-        if (locked.leagueTeamId !== current.leagueTeamId) {
-          throw new LeagueRosterError('VERSION_CONFLICT', 'Roster entry team has changed', 409);
-        }
-        if (locked.leagueTeamId === input.targetLeagueTeamId) {
-          throw new LeagueRosterError('ROSTER_TRANSFER_SAME_TEAM', 'Target team must be different', 409);
-        }
-
-        const targetRoster = await this.rosterAggregate(tx, input.targetLeagueTeamId);
-        if (targetRoster.rosterCount >= MAX_ROSTER_SIZE) {
-          throw new LeagueRosterError('TEAM_ROSTER_FULL', 'Target team roster is full', 409, {
-            rosterCount: targetRoster.rosterCount,
-            rosterLimit: MAX_ROSTER_SIZE
-          });
-        }
-        const quote = await this.salaryRules.quoteWithClient(
-          tx,
-          locked.leagueId,
-          locked.maxOverallSnapshot,
-          at
-        );
-        const projectedSalaryMinor = targetRoster.salaryMinor + quote.salaryMinor;
-        const targetSalaryCapMinor = await this.teamSalaryCaps.requireWithClient(tx, input.targetLeagueTeamId);
-        const sourceSalaryCapMinor = await this.teamSalaryCaps.readWithClient(tx, locked.leagueTeamId) ?? 0;
-        if (projectedSalaryMinor > targetSalaryCapMinor) {
-          throw this.salaryCapExceeded(
-            targetRoster.salaryMinor,
-            quote.salaryMinor,
-            projectedSalaryMinor,
-            targetSalaryCapMinor
-          );
-        }
-
-        const fee = input.amountMinor === null ? null : await this.feeQuote(
-          tx, locked.leagueId, locked.footballPlayerId, input.manualTransactionFeeMinor, at
-        );
         const ownership = await tx.leaguePlayerOwnership.update({
           where: { id: locked.id },
           data: {

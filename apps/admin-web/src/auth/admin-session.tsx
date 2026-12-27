@@ -7,7 +7,7 @@ type SessionPhase = 'checking' | 'anonymous' | 'authenticated';
 type AdminSession = {
   phase: SessionPhase;
   identity: AdminMeResponse | null;
-  login(input: AdminLoginRequest): Promise<void>;
+  login(input: AdminLoginRequest, remember?: boolean): Promise<void>;
   logout(): Promise<void>;
 };
 
@@ -47,9 +47,9 @@ export function AdminSessionProvider({
   const value = useMemo<AdminSession>(() => ({
     phase,
     identity,
-    async login(input) {
+    async login(input, remember) {
       const loginOperation = ++operation.current;
-      const authenticated = await api.login(input);
+      const authenticated = await (remember ? api.login(input, true) : api.login(input));
       if (loginOperation !== operation.current) return;
       setIdentity(authenticated);
       setPhase('authenticated');

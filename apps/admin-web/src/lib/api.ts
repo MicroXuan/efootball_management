@@ -7,6 +7,13 @@ import {
 } from '@efm/contracts';
 import { z } from 'zod';
 
+const MOBILE_HINT = 'efm.admin.mobile-account';
+const mobileAuth = AdminAuthResponseSchema.omit({ refreshToken: true, refreshExpiresInSeconds: true });
+const mobilePost = { method: 'POST', credentials: 'include' as const, headers: { 'X-EFM-Mobile': '1' } };
+function rememberedAccount() {
+  try { return localStorage.getItem(MOBILE_HINT); } catch { return null; }
+}
+
 const REFRESH_TOKEN_KEY = 'efm.admin.refresh';
 
 type Fetcher = (input: RequestInfo | URL, init?: RequestInit) => Promise<Response>;
@@ -37,7 +44,7 @@ export class ApiError extends Error {
 
 export interface AdminApi {
   restore(): Promise<AdminMeResponse | null>;
-  login(input: AdminLoginRequest): Promise<AdminMeResponse>;
+  login(input: AdminLoginRequest, remember?: boolean): Promise<AdminMeResponse>;
   logout(): Promise<void>;
   onSessionExpired(listener: () => void): () => void;
   request<T>(path: string, options: RequestOptions<T>): Promise<T>;
@@ -49,7 +56,8 @@ export class AdminApiClient implements AdminApi {
   private readonly fetcher: Fetcher;
   private readonly baseUrl: string;
   private accessToken: string | null = null;
-  private refreshInFlight: Promise<AdminAuthResponse> | null = null;
+  private mobileId: string | null = null;
+  private refreshInFlight: Promise<void> | null = null;
   private sessionGeneration = 0;
   private readonly sessionExpiredListeners = new Set<() => void>();
 
@@ -63,16 +71,21 @@ export class AdminApiClient implements AdminApi {
     this.storeAuth(AdminAuthResponseSchema.parse(auth));
   }
 
-  async login(input: AdminLoginRequest): Promise<AdminMeResponse> {
+  async login(input: AdminLoginRequest, remember = false): Promise<AdminMeResponse> {
     const generation = ++this.sessionGeneration;
     this.clearTokens();
-    const response = await this.send('/v1/admin/auth/login', {
-      method: 'POST',
-      body: input,
-      schema: AdminAuthResponseSchema
-    }, false);
-    this.assertCurrentGeneration(generation);
-    this.storeAuth(response);
+    if (remember) {
+      const result = await this.send('/v1/admin/auth/mobile/login', { ...mobilePost, body: input, schema: mobileAuth }, false);
+      this.assertCurrentGeneration(generation);
+      this.mobileId = result.admin.id;
+      this.accessToken = result.accessToken;
+      try { localStorage.setItem(MOBILE_HINT, result.admin.id); } catch { /* use this session only */ }
+    } else {
+      const response = await this.send('/v1/admin/auth/login', { method: 'POST', body: input, schema: AdminAuthResponseSchema }, false);
+      this.assertCurrentGeneration(generation);
+      try { localStorage.removeItem(MOBILE_HINT); } catch { /* storage disabled */ }
+      this.storeAuth(response);
+    }
     try {
       const identity = await this.me();
       this.assertCurrentGeneration(generation);
@@ -84,21 +97,26 @@ export class AdminApiClient implements AdminApi {
   }
 
   async restore(): Promise<AdminMeResponse | null> {
-    if (!this.readRefreshToken()) return null;
+    if (!this.readRefreshToken()) this.mobileId = rememberedAccount();
+    if (!this.readRefreshToken() && !this.mobileId) return null;
     const generation = this.sessionGeneration;
     try {
       await this.refresh();
       return await this.me();
-    } catch {
-      if (generation === this.sessionGeneration) this.invalidateSession(false);
+    } catch (error) {
+      // Keep a valid session across a temporary network outage. Never retry a rejected token.
+      if (generation === this.sessionGeneration && this.isSessionRejection(error)) this.invalidateSession(false);
       return null;
     }
   }
 
   async logout(): Promise<void> {
     const refreshToken = this.readRefreshToken();
+    const trusted = this.mobileId && this.mobileId === rememberedAccount();
     this.invalidateSession(false);
-    if (refreshToken) {
+    if (trusted) {
+      await this.send('/v1/admin/auth/mobile/logout', { ...mobilePost, schema: z.object({ ok: z.literal(true) }) }, false);
+    } else if (refreshToken) {
       await this.send('/v1/admin/auth/logout', {
         method: 'POST',
         body: { refreshToken },
@@ -136,7 +154,7 @@ export class AdminApiClient implements AdminApi {
       cache: 'no-store'
     });
     let response = await run();
-    if (response.status === 401 && privateAdminRoute && this.readRefreshToken()) {
+    if (response.status === 401 && privateAdminRoute && (this.mobileId || this.readRefreshToken())) {
       await this.refresh();
       response = await run();
     }
@@ -148,22 +166,28 @@ export class AdminApiClient implements AdminApi {
     return this.send('/v1/admin/auth/me', { schema: AdminMeResponseSchema }, true);
   }
 
-  private refresh(): Promise<AdminAuthResponse> {
+  private refresh(): Promise<void> {
     if (this.refreshInFlight) return this.refreshInFlight;
     const generation = this.sessionGeneration;
     const refreshToken = this.readRefreshToken();
-    if (!refreshToken) {
-      return Promise.reject(new ApiError({ status: 401, code: 'ADMIN_SESSION_EXPIRED' }));
-    }
-    const refreshRequest = this.send('/v1/admin/auth/refresh', {
-      method: 'POST',
-      body: { refreshToken },
-      schema: AdminAuthResponseSchema
-    }, false).then((response) => {
+    const id = this.mobileId;
+    const rotate = async () => {
       this.assertCurrentGeneration(generation);
-      this.storeAuth(response);
-      return response;
-    }).catch((error: unknown) => {
+      if (id && rememberedAccount() === id) {
+        const response = await this.send('/v1/admin/auth/mobile/refresh', { ...mobilePost, schema: mobileAuth }, false);
+        this.assertCurrentGeneration(generation);
+        if (response.admin.id !== id || id !== rememberedAccount()) throw new ApiError({ status: 401, code: 'ADMIN_SESSION_EXPIRED' });
+        this.accessToken = response.accessToken;
+      } else if (refreshToken) {
+        const response = await this.send('/v1/admin/auth/refresh', {
+          method: 'POST', body: { refreshToken }, schema: AdminAuthResponseSchema
+        }, false);
+        this.assertCurrentGeneration(generation);
+        this.storeAuth(response);
+      } else throw new ApiError({ status: 401, code: 'ADMIN_SESSION_EXPIRED' });
+    };
+    const request = id && globalThis.navigator?.locks ? navigator.locks.request('efm.admin.rotate', rotate).then(() => undefined) : rotate();
+    const refreshRequest = request.catch((error: unknown) => {
       if (generation === this.sessionGeneration && this.isSessionRejection(error)) {
         this.invalidateSession(true);
       }
@@ -193,7 +217,7 @@ export class AdminApiClient implements AdminApi {
       headers,
       ...(body === undefined ? {} : { body: isMultipart ? body : JSON.stringify(body) })
     });
-    if (response.status === 401 && retryAfterRefresh && this.readRefreshToken()) {
+    if (response.status === 401 && retryAfterRefresh && (this.mobileId || this.readRefreshToken())) {
       await this.refresh();
       return this.send(path, options, false);
     }
@@ -243,6 +267,10 @@ export class AdminApiClient implements AdminApi {
   }
 
   private clearTokens(): void {
+    if (this.mobileId && rememberedAccount() === this.mobileId) {
+      try { localStorage.removeItem(MOBILE_HINT); } catch { /* storage disabled */ }
+    }
+    this.mobileId = null;
     this.accessToken = null;
     if (typeof sessionStorage !== 'undefined') sessionStorage.removeItem(REFRESH_TOKEN_KEY);
   }

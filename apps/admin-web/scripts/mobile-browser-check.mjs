@@ -26,6 +26,13 @@ try {
     page.on('pageerror', (error) => { errors.push(error.message); console.error(error.message); });
     let match = structuredClone(initialMatch), proposal = structuredClone(initialProposal);
     const writes = [];
+    let auction = { id: id(61), leagueId, groupBindingId: id(62), bidChannel: 'WECHAT_GROUP', groupDisplayName: '俱乐部群',
+      name: '秋季特别拍卖', status: 'RECOVERY_REQUIRED', lotCount: 2, currentLotId: id(63), version: 8, startedAt: timestamp,
+      completedAt: null, cancelledAt: null, createdAt: timestamp, updatedAt: timestamp };
+    const lot = { id: id(63), displayOrder: 2, playerId: id(64), playerCardId: null, playerName: '马拉多纳', playerSnapshot: {},
+      startingPrice: 20, minimumIncrement: 5, status: 'PAUSED', currentPrice: null, currentHighestBidId: null, deadlineAt: null,
+      deadlineEpoch: 1, pausedRemainingMs: 1000, version: 3, bids: [], review: null, startedAt: timestamp, closedAt: null, reviewedAt: null };
+    const lots = [{ ...lot, id: id(65), displayOrder: 1, playerId: id(66), playerName: '齐达内', status: 'NO_BID' }, lot];
     await page.route('**/v1/**', async (route) => {
       const request = route.request(); const url = new URL(request.url()); const path = url.pathname;
       let data;
@@ -36,10 +43,24 @@ try {
       else if (path.endsWith('/matches')) data = [match];
       else if (path.endsWith('/teams')) data = { items: teams, nextCursor: null };
       else if (path.endsWith('/roster')) data = { teamId: teams[0].id, teamName: teams[0].name, seasonId, entries: [entry], summary, operations: { BUY: true, SELL: true, TRANSFER: true, CARD_UPGRADE: true }, activeWindowName: '转会期' };
+      else if (path.endsWith('/player-auctions')) data = { items: [auction] };
+      else if (path.endsWith('/player-auctions/' + auction.id)) data = { ...auction, lots };
+      else if (path.endsWith('/pause')) {
+        writes.push({ path, body: request.postDataJSON(), key: request.headers()['idempotency-key'] });
+        auction = { ...auction, version: 10, status: 'PAUSED' };
+        data = { ...auction, lots };
+      }
+      else if (path.endsWith('/recover')) {
+        writes.push({ path, body: request.postDataJSON(), key: request.headers()['idempotency-key'] });
+        auction = { ...auction, version: 9, status: 'ACTIVE' };
+        data = { ...auction, lots };
+      }
       else if (path.endsWith('/advancement')) {
         const body = request.postDataJSON(); writes.push({ path, body, key: request.headers()['idempotency-key'] });
         match = { ...match, version: match.version + 1, officialResult: null, advancement: { winnerParticipantId: body.winnerParticipantId, reason: body.reason } };
         data = { winnerParticipantId: body.winnerParticipantId, winnerName: initialMatch.homeParticipant.displayName };
+      } else if (path.endsWith('/transfers/preview')) {
+        data = { transactionFeeMinor: 12, newSalaryMinor: 500, projectedSalaryMinor: 12500, salaryCapMinor: 20000 };
       } else if (path === '/v1/admin/roster/transfers') {
         const body = request.postDataJSON(); writes.push({ path, body });
         data = { ownership: { ...entry, leagueTeamId: teams[1].id, version: 5 }, summary, sourceSummary: summary, transaction: { id: id(54), leagueId, seasonId, type: 'TRANSFER', playerId: entry.playerId, sourceLeagueTeamId: teams[0].id, targetLeagueTeamId: teams[1].id, oldPlayerCardId: entry.currentPlayerCardId, newPlayerCardId: entry.currentPlayerCardId, oldSalaryMinor: 500, newSalaryMinor: 500, amountMinor: body.amountMinor, reason: body.reason, createdByAdminId: admin.id, createdAt: timestamp } };
@@ -71,7 +92,10 @@ try {
           const parent = element.closest('.mobile-match-card, .mobile-transfer-card, .mobile-segments, .mobile-bottom-nav, .mobile-direct-transfer, .mobile-editor');
           if (parent) { const p = parent.getBoundingClientRect(); const style = getComputedStyle(parent); if (r.left < p.left + parseFloat(style.paddingLeft) - 1 || r.right > p.right - parseFloat(style.paddingRight) + 1) bad.push(`container: ${element.textContent}`); }
         }
-        for (const group of document.querySelectorAll('.mobile-segments, .mobile-bottom-nav')) {
+        for (const group of document.querySelectorAll('.mobile-segments, .mobile-bottom-nav, .mw-actions, .mobile-match-actions')) {
+          for (const item of group.children) {
+            if (item.scrollWidth > item.clientWidth + 1 || item.scrollHeight > item.clientHeight + 1) bad.push('clipped: ' + item.textContent);
+          }
           const children = [...group.children].map((e) => e.getBoundingClientRect());
           if (Math.max(...children.map((r) => r.width)) - Math.min(...children.map((r) => r.width)) > 1) bad.push('unequal segment widths');
           children.slice(1).forEach((r, i) => { if (r.left < children[i].right) bad.push('overlapping segments'); });
@@ -81,6 +105,19 @@ try {
       assert.deepEqual(faults, [], `${width}px ${label}: ${faults.join(', ')}`);
     }
     await checkBounds('matches');
+    await page.locator('.mw-fast').click();
+    await page.getByLabel('粘贴一场比分').fill('皇家马德里竞技联合队 1:3 上海海港超级足球俱乐部');
+    await page.getByRole('button', { name: '匹配比分' }).click();
+    assert.equal(await page.getByLabel(teams[0].name + '进球数').inputValue(), '3');
+    await page.getByRole('dialog').evaluate(async element => { await Promise.all(element.getAnimations({ subtree: true }).map(a => a.finished.catch(() => {}))); });
+    await checkBounds('quick scores');
+    await page.screenshot({ path: output + '/quick-' + width + '.png', animations: 'disabled' });
+    await page.getByRole('button', { name: /核对比分.*1/ }).click();
+    await page.getByRole('button', { name: /确认提交.*1/ }).waitFor();
+    await checkBounds('quick preview');
+    await page.locator('.ant-modal-close').click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert.equal(writes.length, 0);
     assert.ok(await page.getByLabel('轮次', { exact: true }).evaluate((element) => { const style = getComputedStyle(element); const canvas = document.createElement('canvas'); const ctx = canvas.getContext('2d'); ctx.font = style.font; return ctx.measureText(element.selectedOptions[0].text).width <= element.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight); }), 'selected round label must fit');
     await page.screenshot({ path: `${output}/matches-${width}.png`, fullPage: true, animations: 'disabled' });
     await page.getByRole('button', { name: '录入比分', exact: true }).click();
@@ -130,6 +167,7 @@ try {
     }), 'confirmation must be reachable and not covered');
     await confirmTransfer.click();
     await page.setViewportSize({ width, height: width === 320 ? 568 : 844 });
+    await page.getByText(/手续费 12 · 转入队合计支出/).waitFor();
     await checkBounds('direct transfer confirmation');
     await page.screenshot({ path: `${output}/direct-transfer-${width}.png`, fullPage: true, animations: 'disabled' });
     await page.getByRole('button', { name: '确认办理转会' }).click();
@@ -151,8 +189,33 @@ try {
     await page.getByText('此赛季已发布比赛均已有赛果。').waitFor();
     await checkBounds('home');
     await page.screenshot({ path: `${output}/home-${width}.png`, fullPage: true, animations: 'disabled' });
+    await page.getByRole('link', { name: '快捷查询' }).click();
+    await page.locator('.mw-row').first().click();
+    await page.getByText(entry.currentPlayerCardId, { exact: false }).waitFor();
+    await checkBounds('team roster');
+    await page.getByRole('link', { name: /办理转会/ }).click();
+    await page.getByLabel('转会球员', { exact: true }).locator('option').last().waitFor({ state: 'attached' });
+    await page.waitForFunction((expected) => document.querySelector('select[aria-label="转会球员"]')?.value === expected, entry.id);
+    await page.locator('.ant-modal-close').click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    await page.getByRole('link', { name: '拍卖管理' }).click();
+    await page.locator('.mw-row').first().click();
+    await page.getByRole('button', { name: '审核流拍' }).waitFor();
+    await checkBounds('auction');
+    await page.screenshot({ path: output + '/auction-' + width + '.png', fullPage: true, animations: 'disabled' });
+    await page.getByRole('button', { name: '恢复拍卖' }).click();
+    assert.ok(await page.getByRole('button', { name: '确认恢复拍卖' }).isDisabled());
+    await page.getByLabel('操作原因').fill('已核对出价');
+    await checkBounds('recovery confirmation');
+    await page.getByRole('button', { name: '确认恢复拍卖' }).click();
+    await page.getByRole('button', { name: '暂停拍卖' }).waitFor();
+    assert.equal(writes.length, 5); assert.ok(writes[4].key);
+    assert.deepEqual(writes[4].body, { reason: '已核对出价', expectedVersion: 8 });
+    await page.getByRole('button', { name: '暂停拍卖' }).click();
+    await page.getByRole('button', { name: '继续拍卖' }).waitFor();
+    assert.equal(writes.length, 6); assert.ok(writes[5].key); assert.equal(writes[5].body.expectedVersion, 9);
     await context.close();
-    console.log(`${width}px: login, score, advancement, direct transfer, review, refresh and bounds passed`);
+    console.log(`${width}px: login, quick scores, score, advancement, direct transfer, review, roster, auction, refresh and bounds passed`);
   }
   assert.deepEqual(errors, []);
 } finally { await browser.close(); }

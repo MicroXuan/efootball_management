@@ -1,6 +1,8 @@
 import { Body, Controller, Get, Headers, Inject, Param, Patch, Post, Put, UseGuards } from '@nestjs/common';
 import {
   CancelPlayerAuctionBatchRequestSchema,
+  RecoverPlayerAuctionBatchRequestSchema,
+  type RecoverPlayerAuctionBatchRequest,
   CreatePlayerAuctionBatchRequestSchema,
   PreparePlayerAuctionBatchRequestSchema,
   PlayerAuctionTransitionRequestSchema,
@@ -136,6 +138,17 @@ export class AdminPlayerAuctionsController {
     @Headers('idempotency-key') key?: string
   ) {
     return this.service.resume(admin.id, leagueId, batchId, body, this.key(key));
+  }
+
+  @Post(':batchId/recover')
+  recover(
+    @CurrentAdmin() admin: CurrentAdminIdentity,
+    @Param('leagueId', new ZodValidationPipe(ResourceIdSchema)) leagueId: string,
+    @Param('batchId', new ZodValidationPipe(ResourceIdSchema)) batchId: string,
+    @Body(new ZodValidationPipe(RecoverPlayerAuctionBatchRequestSchema)) body: RecoverPlayerAuctionBatchRequest,
+    @Headers('idempotency-key') key?: string
+  ) {
+    return this.service.recover(admin.id, leagueId, batchId, body, this.key(key));
   }
 
   @Post(':batchId/cancel')

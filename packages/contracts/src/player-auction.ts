@@ -104,6 +104,12 @@ export const CancelPlayerAuctionBatchRequestSchema = z.object({
   reason: z.string().trim().min(1).max(512)
 });
 
+export const RecoverPlayerAuctionBatchRequestSchema = z.object({
+  expectedVersion: ExpectedVersionSchema,
+  reason: z.string().trim().min(1).max(512)
+});
+export type RecoverPlayerAuctionBatchRequest = z.infer<typeof RecoverPlayerAuctionBatchRequestSchema>;
+
 export const ReviewPlayerAuctionLotRequestSchema = z.discriminatedUnion('decision', [
   z.object({
     decision: z.literal('CONFIRM'),

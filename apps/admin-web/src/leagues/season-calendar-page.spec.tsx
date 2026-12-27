@@ -27,7 +27,10 @@ function renderPage(request: AdminApi['request']) {
   </Routes></MemoryRouter>);
 }
 
-it('shows the current season month with all four phases, notes and no fixtures', async () => {
+it('shows the current season month with all four phases, notes and no fixtures', async ({ onTestFinished }) => {
+  // The fixture represents October, regardless of when this test is run.
+  const now = vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-10-15T04:00:00Z'));
+  onTestFinished(() => { now.mockRestore(); });
   const request = vi.fn().mockResolvedValue(response);
   renderPage(request);
   expect(await screen.findByText('强报窗口')).toBeInTheDocument();

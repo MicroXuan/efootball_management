@@ -16,7 +16,13 @@ describe('administrator authentication', () => {
 
   beforeAll(async () => {
     await prisma.$connect();
-    app = await createTestApp();
+    const oldOrigins = process.env.ADMIN_WEB_ORIGINS;
+    process.env.ADMIN_WEB_ORIGINS = 'https://m.efm.example';
+    try { app = await createTestApp(); }
+    finally {
+      if (oldOrigins === undefined) delete process.env.ADMIN_WEB_ORIGINS;
+      else process.env.ADMIN_WEB_ORIGINS = oldOrigins;
+    }
     passwordService = app.get(PasswordService);
   });
 
@@ -54,6 +60,26 @@ describe('administrator authentication', () => {
   function login(username: string, password: string) {
     return request(app.getHttpServer()).post('/v1/admin/auth/login').send({ username, password });
   }
+
+  it('limits mobile cookies to trusted requests, rotates and revokes them without exposing the refresh token', async () => {
+    const { username, password, admin } = await createAdmin();
+    const post = (action: string, origin = 'https://m.efm.example') =>
+      request(app.getHttpServer()).post('/v1/admin/auth/mobile/' + action).set('Origin', origin).set('X-EFM-Mobile', '1');
+    await post('login', 'https://untrusted.example').send({ username, password }).expect(403);
+    await post('login').unset('X-EFM-Mobile').send({ username, password }).expect(403);
+    const login = await post('login').send({ username, password }).expect(200);
+    expect(login.body.admin.id).toBe(admin.id);
+    expect(login.body.refreshToken).toBeUndefined();
+    const cookie = login.headers['set-cookie']![0]!;
+    expect(cookie).toMatch(/^__Host-efm-mobile=.+; Max-Age=\d+; Path=\/; Secure; HttpOnly; SameSite=None; Partitioned$/);
+    const rotated = await post('refresh').set('Cookie', cookie.split(';')[0]!).expect(200);
+    expect(rotated.body.refreshToken).toBeUndefined();
+    const next = rotated.headers['set-cookie']![0]!.split(';')[0]!;
+    expect(next).not.toEqual(cookie.split(';')[0]!);
+    const out = await post('logout').set('Cookie', next).expect(200);
+    expect(out.headers['set-cookie']![0]!).toContain('Max-Age=0');
+    await post('refresh').set('Cookie', next).expect(401);
+  });
 
   it('logs in with valid credentials and exposes the current administrator', async () => {
     const account = await createAdmin();

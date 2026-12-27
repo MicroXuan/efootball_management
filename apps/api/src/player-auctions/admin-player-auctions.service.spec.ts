@@ -61,6 +61,26 @@ function harness() {
 }
 
 describe('AdminPlayerAuctionsService', () => {
+  it('requires a ready group, reconciled messages and a versioned recovery with an audit reason', async () => {
+    const { service, tx, state, batch, audit } = harness();
+    batch.status = 'RECOVERY_REQUIRED';
+    state.recoverBatch = jest.fn(async () => ({ lotId: 'lot-1' }));
+    tx.wechatGroupBinding.findFirst.mockResolvedValueOnce(null).mockResolvedValue({ deviceId: 'device', wechatGroupId: 'g' });
+    tx.wechatOutboxMessage = { count: jest.fn<() => Promise<number>>().mockResolvedValueOnce(1).mockResolvedValue(0), create: jest.fn() };
+    const run = (key: string) => service.recover('admin-1', 'league-1', batch.id, { expectedVersion: 1, reason: '核对完毕' }, key);
+    await expect(run('offline')).rejects.toMatchObject({ code: 'AUCTION_GROUP_INVALID' });
+    expect(tx.wechatGroupBinding.findFirst).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ leagueId: 'league-1', device: expect.objectContaining({
+        loginStatus: 'LOGGED_IN', screenLocked: false, circuitStatus: 'CLOSED', lastHeartbeatAt: { gte: expect.any(Date) }
+      }) })
+    }));
+    await expect(run('blocked')).rejects.toMatchObject({ code: 'AUCTION_SEND_UNCERTAIN' });
+    expect(state.recoverBatch).not.toHaveBeenCalled();
+    await run('available');
+    expect(state.recoverBatch).toHaveBeenCalledWith(tx, batch.id, 1);
+    expect(tx.wechatOutboxMessage.create).toHaveBeenCalledWith({ data: expect.objectContaining({ deviceId: 'device', targetId: 'g' }) });
+    expect(audit.record).toHaveBeenCalledWith(tx, expect.objectContaining({ actorAdminId: 'admin-1', action: 'admin.player-auction.recover', reason: '核对完毕' }));
+  });
   it('previews the earliest active nominee and base price on an unbid lot', async () => {
     const { service, tx, batch } = harness();
     batch.lots = [{ id: 'lot-1', displayOrder: 1, batchId: batch.id, nominationId: 'nomination-1',

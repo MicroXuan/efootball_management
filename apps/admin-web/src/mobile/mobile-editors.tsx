@@ -16,6 +16,9 @@ export function failure(error: unknown) {
     if (error.status === 403) return '当前账号没有此操作权限，请联系平台管理员。';
     if (error.code === 'MATCH_RESULT_NOT_ALLOWED') return '当前赛事状态不允许修改比赛结果，请刷新核对。';
     if (error.code === 'DISPUTE_NOT_READY') return '此比赛存在待处理争议，请先在完整后台处理。';
+    if (error.code === 'TRANSFER_COST_CHANGED') return '手续费或工资已变化，请返回修改，重新核对金额。';
+    if (error.code === 'TEAM_ROSTER_FULL') return '转入队阵容已满，请核对人数。';
+    if (error.code === 'TEAM_SALARY_CAP_EXCEEDED') return '转入后将超出球队工资帽。';
     if (error.code === 'TRANSFER_WINDOW_CLOSED') return '当前转会窗口未开放，请核对窗口设置。';
     if (error.code === 'CUP_RESULT_LOCKED') return '下一轮已进行，不能直接更改晋级结果。';
     if (error.code.includes('KNOCKOUT')) return '淘汰赛需要分出胜负，请核对比分。';
@@ -33,7 +36,7 @@ export function ScoreEditor({ leagueId, match, api, onClose, onSaved }: Common &
   const [error, setError] = useState('');
   const lock = useRef(false);
   const key = useMutationKey();
-  const body = { homeScore: Number(home), awayScore: Number(away), reason: reason.trim(), expectedVersion: match.version };
+  const body = { homeScore: Number(home), awayScore: Number(away), reason: reason.trim() || (match.officialResult || match.advancement ? '' : '管理员录入赛果'), expectedVersion: match.version };
   const valid = /^\d{1,2}$/.test(home) && /^\d{1,2}$/.test(away) && ManagerMatchResultRequestSchema.safeParse(body).success;
   const save = async () => {
     if (!valid || lock.current) return;
@@ -55,7 +58,7 @@ export function ScoreEditor({ leagueId, match, api, onClose, onSaved }: Common &
       {error && <Alert role="alert" type="error" title={error} />}
       {preview ? <>
         <div className="mobile-score-preview"><span>{teamName(match.homeParticipant)}</span><strong>{home} : {away}</strong><span>{teamName(match.awayParticipant)}</span></div>
-        <p>原因：{reason}</p><p className="mobile-muted">确认后保存为官方比分。</p>
+        <p>原因：{body.reason}</p><p className="mobile-muted">确认后保存为官方比分。</p>
         <Button block type="primary" loading={busy} onClick={() => void save()}>确认提交比分</Button>
         <Button block disabled={busy} onClick={() => { setPreview(false); }}>返回修改</Button>
       </> : <>
@@ -64,7 +67,7 @@ export function ScoreEditor({ leagueId, match, api, onClose, onSaved }: Common &
           <span aria-hidden="true">:</span>
           <label>客队比分<input aria-label="客队比分" inputMode="numeric" maxLength={2} value={away} onChange={(e) => { setAway(e.target.value); edit(); }} /></label>
         </div>
-        <label>录入或修正原因<textarea aria-label="录入或修正原因" maxLength={512} rows={3} placeholder="例如：已核对双方赛后截图" value={reason} onChange={(e) => { setReason(e.target.value); edit(); }} /></label>
+        <label>录入或修正原因<textarea aria-label="录入或修正原因" maxLength={512} rows={3} placeholder={match.officialResult || match.advancement ? '必填，请说明修改原因' : '选填，默认“管理员录入赛果”'} value={reason} onChange={(e) => { setReason(e.target.value); edit(); }} /></label>
         <Button block type="primary" disabled={!valid} onClick={() => setPreview(true)}>核对比分</Button>
       </>}
     </div>

@@ -22,7 +22,7 @@ describe('configureApplication', () => {
     });
 
     expect(app.enableCors).toHaveBeenCalledWith({
-      origin: ['https://admin-staging.example.com']
+      origin: ['https://admin-staging.example.com'], credentials: true
     });
   });
 

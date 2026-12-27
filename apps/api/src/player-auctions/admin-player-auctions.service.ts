@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import type {
   CancelPlayerAuctionBatchRequest,
+  RecoverPlayerAuctionBatchRequest,
   CreatePlayerAuctionBatchRequest,
   PreparePlayerAuctionBatchRequest,
   ReplacePlayerAuctionLotsRequest,
@@ -18,6 +19,7 @@ import { PlayerAuctionError, auctionVersionConflict } from './player-auction.err
 import { PlayerAuctionStateService } from './player-auction-state.service.js';
 import { PlayerAuctionWorker } from './player-auction-worker.js';
 import { PlayerAuctionMessageFormatter } from './player-auction-message.formatter.js';
+import { WECHAT_BOT_CONFIG, type WechatBotRuntimeConfig } from '../wechat-bot/wechat-bot.config.js';
 import { paginateWechatMessage } from '../wechat-bot/wechat-message-formatter.js';
 
 const DETAIL_INCLUDE = {
@@ -57,7 +59,8 @@ export class AdminPlayerAuctionsService {
     @Inject(AuditLogService) private readonly audit: AuditLogService,
     @Inject(PlayerAuctionStateService) private readonly state: PlayerAuctionStateService,
     @Inject(PlayerAuctionWorker) private readonly worker: PlayerAuctionWorker,
-    @Inject(RosterTransactionsService) private readonly rosterTransactions: RosterTransactionsService
+    @Inject(RosterTransactionsService) private readonly rosterTransactions: RosterTransactionsService,
+    @Inject(WECHAT_BOT_CONFIG) private readonly config: Pick<WechatBotRuntimeConfig, 'heartbeatTimeoutMs'> = { heartbeatTimeoutMs: 60_000 }
   ) {}
 
   async list(actorAdminId: string, leagueId: string) {
@@ -281,22 +284,47 @@ export class AdminPlayerAuctionsService {
     return this.transition(actorAdminId, leagueId, batchId, input, key, 'resume');
   }
 
+  recover(actorAdminId: string, leagueId: string, batchId: string, input: RecoverPlayerAuctionBatchRequest, key: string) {
+    return this.transition(actorAdminId, leagueId, batchId, input, key, 'recover');
+  }
+
   private async transition(
     actorAdminId: string,
     leagueId: string,
     batchId: string,
-    input: PlayerAuctionTransitionRequest,
+    input: PlayerAuctionTransitionRequest | RecoverPlayerAuctionBatchRequest,
     key: string,
-    action: 'start' | 'pause' | 'resume'
+    action: 'start' | 'pause' | 'resume' | 'recover'
   ) {
     await this.authorization.requireLeagueAccess(actorAdminId, leagueId);
     return this.receipts.execute(actorAdminId, `admin.player-auction.${action}:${batchId}`, key, async (tx) => {
       const batch = await this.batch(tx, leagueId, batchId);
       await tx.$queryRaw`SELECT id FROM leagues WHERE id = ${leagueId} FOR UPDATE`;
-      if (action === 'start') {
+      const group = batch.bidChannel === 'WECHAT_GROUP' && action !== 'pause'
+        ? await this.requireReadyGroup(tx, batch) : null;
+      if (action === 'recover') {
+        if (!group || !('reason' in input) || !input.reason.trim()) {
+          throw new PlayerAuctionError('AUCTION_RECOVERY_NOT_REQUIRED', '仅支持人工核对后恢复微信群拍卖', 409);
+        }
+        const pending = await tx.wechatOutboxMessage.count({ where: {
+          deviceId: group.deviceId, targetId: group.wechatGroupId, OR: [
+            { status: 'LEASED' },
+            { status: 'FAILED', createdAt: { gte: batch.createdAt },
+              failureCode: { in: ['WECHAT_SEND_UNCONFIRMED', 'PROCESS_RESTART_DURING_SEND', 'WECHAT_SEND_EXCEPTION'] } }
+          ]
+        } });
+        if (pending) throw new PlayerAuctionError('AUCTION_SEND_UNCERTAIN', '群消息仍在发送或结果不确定，请先核对', 409);
+        const recovered = await this.state.recoverBatch(tx, batch.id, input.expectedVersion);
+        const player = batch.lots.find((lot) => lot.id === recovered.lotId);
+        await tx.wechatOutboxMessage.create({ data: {
+          deviceId: group.deviceId, targetType: 'GROUP', targetId: group.wechatGroupId,
+          businessKey: `auction:${batch.id}:admin-recover:${input.expectedVersion}`,
+          text: `${batch.name} · ${player?.playerNameSnapshot ?? '当前拍品'}已人工恢复，重新开始 30 秒倒计时。`, priority: 500, scheduledAt: new Date()
+        } });
+      } else if (action === 'start') {
         const started = await this.state.startBatch(tx, batch.id, input.expectedVersion);
-        if (batch.bidChannel === 'WECHAT_GROUP') {
-          await this.enqueueOpening(tx, batch, started.lotId);
+        if (group) {
+          await this.enqueueOpening(tx, batch, started.lotId, group);
         }
       } else if (action === 'pause') await this.state.pauseBatch(tx, batch.id, input.expectedVersion);
       else await this.state.resumeBatch(tx, batch.id, input.expectedVersion);
@@ -306,21 +334,27 @@ export class AdminPlayerAuctionsService {
         action: `admin.player-auction.${action}`,
         resourceType: 'PlayerAuctionBatch',
         resourceId: batchId,
+        ...('reason' in input ? { reason: input.reason } : {}),
         metadata: { previousStatus: batch.status }
       });
       return this.view(await this.batch(tx, leagueId, batchId));
     }, input);
   }
 
-  private async enqueueOpening(tx: Prisma.TransactionClient, batch: BatchRecord, lotId: string) {
+  private async requireReadyGroup(tx: Prisma.TransactionClient, batch: BatchRecord) {
     const group = batch.groupBindingId && await tx.wechatGroupBinding.findFirst({
       where: {
         id: batch.groupBindingId, leagueId: batch.leagueId, enabled: true,
-        device: { status: 'ACTIVE' }, capabilities: { some: { capability: 'PLAYER_AUCTION' } }
+        device: { status: 'ACTIVE', screenLocked: false, loginStatus: 'LOGGED_IN', circuitStatus: 'CLOSED',
+          lastHeartbeatAt: { gte: new Date(Date.now() - this.config.heartbeatTimeoutMs) } }, capabilities: { some: { capability: 'PLAYER_AUCTION' } }
       },
       select: { deviceId: true, wechatGroupId: true }
     });
-    if (!group) throw new PlayerAuctionError('AUCTION_GROUP_INVALID', '请确认拍卖群和机器人设备已启用', 409);
+    if (!group) throw new PlayerAuctionError('AUCTION_GROUP_INVALID', '微信群拍卖需要已启用的群和在线、可发信的机器人', 409);
+    return group;
+  }
+
+  private async enqueueOpening(tx: Prisma.TransactionClient, batch: BatchRecord, lotId: string, group: { deviceId: string; wechatGroupId: string }) {
     const first = batch.lots.find(lot => lot.id === lotId);
     if (!first) throw new PlayerAuctionError('AUCTION_LOTS_REQUIRED', '没有可开始的拍卖球员', 409);
     const formatter = new PlayerAuctionMessageFormatter();

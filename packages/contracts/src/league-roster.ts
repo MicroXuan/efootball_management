@@ -408,7 +408,15 @@ export const ReleasePlayerRequestSchema = RosterMutationBaseSchema.extend({
   amountMinor: MoneyMinorSchema.nullable().default(null),
   expectedVersion: ExpectedVersionSchema
 });
+export const TransferCostPreviewSchema = z.object({
+  transactionFeeMinor: NonNegativeMoneyMinorSchema,
+  newSalaryMinor: NonNegativeMoneyMinorSchema,
+  projectedSalaryMinor: NonNegativeMoneyMinorSchema,
+  salaryCapMinor: NonNegativeMoneyMinorSchema
+});
+export type TransferCostPreview = z.infer<typeof TransferCostPreviewSchema>;
 export const TransferPlayerRequestSchema = RosterMutationBaseSchema.extend({
+  expectedCost: TransferCostPreviewSchema.optional(),
   ownershipId: ResourceIdSchema,
   targetLeagueTeamId: ResourceIdSchema,
   amountMinor: MoneyMinorSchema.nullable().default(null),

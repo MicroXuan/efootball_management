@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Alert, Button, Form, Input } from 'antd';
+import { Alert, Button, Checkbox, Form, Input } from 'antd';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ApiError } from '../lib/api';
 import { useAdminSession } from './admin-session';
@@ -22,6 +22,9 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false);
   const from = (location.state as { from?: string } | null)?.from ?? '/';
 
+  const [remember, setRemember] = useState(false);
+  const mobile = from.startsWith('/mobile');
+
   useEffect(() => {
     if (session.phase === 'authenticated') navigate(from, { replace: true });
   }, [from, navigate, session.phase]);
@@ -30,7 +33,7 @@ export function LoginPage() {
     setError(null);
     setSubmitting(true);
     try {
-      await session.login(values);
+      await session.login(values, mobile && remember);
       navigate(from, { replace: true });
     } catch (caught) {
       setError(errorMessage(caught));
@@ -53,7 +56,7 @@ export function LoginPage() {
       <section className="login-panel">
         <div className="login-card">
           <div className="login-index">安全登录 · 01</div>
-          <h1>赛事管理后台</h1>
+          <h1>{mobile ? '手机工作台' : '赛事管理后台'}</h1>
           <p>使用平台管理员或已授权的联赛管理员账号登录。</p>
           {error ? <Alert role="alert" type="error" showIcon title={error} /> : null}
           <Form<LoginFields> layout="vertical" requiredMark={false} onFinish={submit}>
@@ -63,6 +66,7 @@ export function LoginPage() {
             <Form.Item label="密码" name="password" rules={[{ required: true, message: '请输入密码' }]}>
               <Input.Password autoComplete="current-password" placeholder="输入后台密码" />
             </Form.Item>
+            {mobile && <Form.Item><Checkbox checked={remember} onChange={e => setRemember(e.target.checked)}>在本人设备上保持登录 7 天</Checkbox></Form.Item>}
             <Button block type="primary" htmlType="submit" loading={submitting}>登录后台</Button>
           </Form>
           <div className="login-note">账号由平台管理员分配 · 第一版不提供自助注册与找回密码</div>

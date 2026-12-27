@@ -27,7 +27,7 @@ export function configureApplication(app: INestApplication, options: Application
   (app as BodyParserApplication).useBodyParser('json', { limit: '10mb' });
   app.setGlobalPrefix('v1');
   if (options.adminWebOrigins?.length) {
-    app.enableCors({ origin: options.adminWebOrigins });
+    app.enableCors({ origin: options.adminWebOrigins, credentials: true });
   }
   app.enableShutdownHooks();
   app.useGlobalFilters(new HttpErrorFilter());

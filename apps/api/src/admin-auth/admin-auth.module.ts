@@ -1,3 +1,4 @@
+import { MobileSessionController } from './mobile-session.controller.js';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtModule } from '@nestjs/jwt';
@@ -9,7 +10,7 @@ import { PasswordService } from './password.service.js';
 
 @Module({
   imports: [JwtModule.register({})],
-  controllers: [AdminAuthController],
+  controllers: [AdminAuthController, MobileSessionController],
   providers: [
     {
       provide: ADMIN_TOKEN_CONFIG,

@@ -29,6 +29,29 @@ const auth = (accessToken: string, refreshToken: string): AdminAuthResponse => (
 describe('AdminApiClient', () => {
   beforeEach(() => sessionStorage.clear());
 
+  it('only remembers an account hint on an opted-in phone and restores and clears the cookie session', async () => {
+    const { admin } = auth('access', 'r'.repeat(32));
+    const session = { admin, accessToken: 'phone-token', expiresInSeconds: 900 };
+    const identity = { admin, platformAdmin: true, leagueGrants: [] };
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(ok(session)).mockResolvedValueOnce(ok(identity))
+      .mockResolvedValueOnce(ok(session)).mockResolvedValueOnce(ok(identity)).mockResolvedValueOnce(ok({ ok: true }));
+    await new AdminApiClient({ fetcher }).login({ username: 'manager01', password: 'my-password' }, true);
+    expect(localStorage.getItem('efm.admin.mobile-account')).toBe(admin.id);
+    expect(JSON.stringify(localStorage)).not.toContain('phone-token');
+    expect(sessionStorage.getItem('efm.admin.refresh')).toBeNull();
+    const client = new AdminApiClient({ fetcher });
+    expect(await client.restore()).toEqual(identity);
+    await client.logout();
+    for (const [index, action] of ['login','refresh','logout'].entries()) {
+      expect(fetcher).toHaveBeenNthCalledWith(index * 2 + 1, '/v1/admin/auth/mobile/' + action, expect.objectContaining({
+        credentials: 'include', headers: expect.objectContaining({ 'x-efm-mobile': '1' })
+      }));
+    }
+    expect(localStorage.getItem('efm.admin.mobile-account')).toBeNull();
+    expect(await new AdminApiClient({ fetcher }).restore()).toBeNull();
+  });
+
   it('sends production requests to the configured remote API origin', async () => {
     const fetcher = vi.fn().mockResolvedValue(ok({ ok: true }));
     const client = createAdminApiClient('https://efm-api-staging.example.com/', fetcher);

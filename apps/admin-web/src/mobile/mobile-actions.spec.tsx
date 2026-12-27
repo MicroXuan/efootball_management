@@ -28,6 +28,7 @@ function apiRequest() {
   return vi.fn(async (path: string) => {
     if (path.includes('/teams?')) return { items: teams, nextCursor: null };
     if (path.includes('/roster?')) return roster;
+    if (path.endsWith('/transfers/preview')) return { transactionFeeMinor: 5, newSalaryMinor: 15, projectedSalaryMinor: 65, salaryCapMinor: 200 };
     if (path.endsWith('/transfers')) return {};
     throw new Error(path);
   });
@@ -48,10 +49,11 @@ it('selects roster ownership and confirms a direct transfer with its frozen vers
   await fillTransfer();
   expect(screen.getByLabelText('转入球队').querySelector(`option[value="${id(6)}"]`)).toBeNull();
   await userEvent.click(screen.getByRole('button', { name: '核对转会' }));
+  await screen.findByText(/手续费 5 · 转入队合计支出 1,205 资金/);
   expect(request.mock.calls.some(([path]) => path.endsWith('/transfers'))).toBe(false);
   await userEvent.click(screen.getByRole('button', { name: '确认办理转会' }));
   await waitFor(() => expect(saved).toHaveBeenCalledTimes(1));
-  expect(request).toHaveBeenCalledWith('/v1/admin/roster/transfers', expect.objectContaining({ body: expect.objectContaining({ seasonId: id(9), ownershipId: id(8), targetLeagueTeamId: id(7), amountMinor: 1200, expectedVersion: 4, reason: '双方协商', idempotencyKey: expect.any(String) }) }));
+  expect(request).toHaveBeenCalledWith('/v1/admin/roster/transfers', expect.objectContaining({ body: expect.objectContaining({ seasonId: id(9), ownershipId: id(8), targetLeagueTeamId: id(7), amountMinor: 1200, expectedCost: expect.objectContaining({ transactionFeeMinor: 5 }), expectedVersion: 4, reason: '双方协商', idempotencyKey: expect.any(String) }) }));
 });
 it('clears selected ownership immediately when changing the source team', async () => {
   const request = apiRequest();
