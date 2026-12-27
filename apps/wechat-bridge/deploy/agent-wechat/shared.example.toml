@@ -6,6 +6,9 @@ state_dir = "/var/lib/efm-agent"
 # 仅填两边都授权的管理员微信 ID。启用时两边 private_ids 均须留空。
 # 私聊默认正式，体验命令需加“体验 ”前缀，群消息继续按群 ID 路由。
 shared_admin_ids = []
+# 可选。只填上面名单中已获准使用「切换体验环境」的管理员 ID。
+# 两条线路均须启用。体验模式闲置 30 分钟后，无前缀命令需要先重新选择环境。
+switching_admin_ids = []
 
 [staging]
 enabled = false

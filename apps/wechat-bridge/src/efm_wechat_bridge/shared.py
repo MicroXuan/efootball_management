@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -16,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, HttpUrl, StrictBool
 
 from .cli import build_agent_runtime
 from .config import AgentSettings, BridgeSettings
+from .private_sessions import PrivateSessions
 from .process_lock import bridge_process_lock
 from .runtime import BridgeRuntime, StructuredLogger
 
@@ -43,6 +45,7 @@ class SharedConfig(BaseModel):
     own_username: str
     state_dir: Path
     shared_admin_ids: frozenset[str] = frozenset()
+    switching_admin_ids: frozenset[str] = frozenset()
     staging: Route
     production: Route
 
@@ -55,6 +58,10 @@ class SharedConfig(BaseModel):
             raise ValueError("CONVERSATION_OVERLAP")
         if self.shared_admin_ids and (a.private_ids or b.private_ids):
             raise ValueError("MIXED_PRIVATE_ROUTING")
+        if self.switching_admin_ids and (
+            not self.switching_admin_ids <= self.shared_admin_ids or not a.enabled or not b.enabled
+        ):
+            raise ValueError("INVALID_SWITCHING_ADMINS")
         if a.device_id and a.device_id == b.device_id:
             raise ValueError("DEVICE_OVERLAP")
         used = {env.get(key) for key in (
@@ -89,13 +96,14 @@ class SharedConfig(BaseModel):
         return result
 
 
-def serve(name, settings, send_lock, stop):
+def serve(name, settings, send_lock, stop, sessions=None):
     # A failed heartbeat or an unavailable API must not restart the other route.
     logger = StructuredLogger()
     while not stop.is_set():
         runtime = None
         try:
             runtime = build_agent_runtime(settings, enable_send=True, send_lock=send_lock, route=name)
+            runtime.transport.sessions = sessions
             report = runtime.doctor()
             if report.passed:
                 runtime.run_forever(stop)
@@ -125,11 +133,17 @@ def main(argv=None):
         if not routes:
             raise ValueError("NO_ENABLED_ROUTES")
         with bridge_process_lock(config.state_dir / "efm-wechat-bridge.lock"):
+            sessions = None
+            if config.switching_admin_ids:
+                identity = f"{config.account_id}/{config.own_username}"
+                namespace = hashlib.sha256(identity.encode()).hexdigest()
+                sessions = PrivateSessions(config.state_dir / f"private-{namespace}.sqlite3",
+                                           config.switching_admin_ids)
             stop = threading.Event()
             send_lock = threading.Lock()
             for sig in (signal.SIGINT, signal.SIGTERM):
                 signal.signal(sig, lambda *_: stop.set())
-            threads = [threading.Thread(target=serve, args=(name, settings, send_lock, stop))
+            threads = [threading.Thread(target=serve, args=(name, settings, send_lock, stop, sessions))
                        for name, settings in routes.items()]
             for thread in threads:
                 thread.start()

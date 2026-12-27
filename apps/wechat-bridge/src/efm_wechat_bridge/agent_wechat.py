@@ -3,16 +3,19 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
+import sqlite3
 import time
 from collections import Counter
 from collections.abc import Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
-from uuid import UUID, uuid5
-from contextlib import nullcontext
+from uuid import NAMESPACE_URL, UUID, uuid5
 
 import httpx
 
@@ -20,6 +23,8 @@ from .agent_events import AgentEvents, cursor
 from .commands import GROUP_COMMAND, PRIVATE_COMMAND, normalize_command
 from .config import AgentSettings
 from .models import InboundEvent, ObservedGroup, ObservedMember, OutboxTask
+from .private_sessions import LABEL, PrivateSessions, SessionNotice
+from .runtime import StructuredLogger
 from .spool import BridgeSpool
 from .transport import SendResult, SendStatus, TransportHealth
 
@@ -69,10 +74,13 @@ class AgentWechatTransport:
         self._server: str | None = None
         self._cursor: int | None = None
         self._gap = False
+        self.sessions: PrivateSessions | None = None
+        self._notices = ThreadPoolExecutor(max_workers=1, thread_name_prefix="env-notice")
         self.counters: Counter[str] = Counter()
 
     def close(self) -> None:
         self.stream.stop.set()
+        self._notices.shutdown(wait=True)
         self.client.close()
 
     def _get(self, path: str, **params: str) -> dict[str, Any]:
@@ -208,6 +216,11 @@ class AgentWechatTransport:
             raise RuntimeError("AGENT_NOT_INITIALIZED")
         return {self._server: self._cursor}
 
+    def _notify(self, task: SessionNotice) -> None:
+        result = self.send(task)
+        StructuredLogger().emit("private_environment_notice", status=result.status.value,
+                                readback=bool(result.readback_message_id))
+
     def _message(self, event: dict[str, Any], groups: Mapping[str, str]) -> InboundEvent | None:
         if event["kind"] != "message.committed":
             return None
@@ -241,6 +254,11 @@ class AgentWechatTransport:
         # Never execute an old pause, confirmation or bid on initial login / backlog replay.
         age = (datetime.now(UTC) - stamp).total_seconds()
         if age < -5 or age > 30:
+            if not group and self.sessions and sender in self.sessions.admins and _stable(msg.get("serverId")):
+                try:
+                    self.sessions.decide(sender, msg["serverId"], cursor(event["cursor"]), msg["body"], stale=True)
+                except sqlite3.Error:
+                    logging.getLogger(__name__).error("private_environment_storage_failed")
             self.counters["stale"] += 1
             return None
         if group:
@@ -248,7 +266,26 @@ class AgentWechatTransport:
                 wechat_group_id=thread, wechat_contact_id=sender, display_name=None, observed_at=stamp
             )
         body = msg["body"].strip()
-        if not group and self.settings.private_route:
+        if not group and self.sessions and sender in self.sessions.admins:
+            if not self.settings.private_route or not _stable(msg["serverId"]) or msg["serverId"] == "0":
+                return None
+            try:
+                decision = self.sessions.decide(sender, msg["serverId"], cursor(event["cursor"]), body)
+            except sqlite3.Error:
+                logging.getLogger(__name__).error("private_environment_storage_failed")
+                return None
+            if decision.notice and self.enable_send:
+                self._recent[thread] = stamp
+                task = SessionNotice(
+                    id=uuid5(NAMESPACE_URL, f"env/{self.settings.account_id}/{sender}/{msg['serverId']}"),
+                    target_type="PRIVATE", target_id=sender, text=decision.notice, priority=0,
+                    scheduled_at=stamp,
+                )
+                self._notices.submit(self._notify, task)
+            if decision.route != self.settings.private_route:
+                return None
+            body = decision.text
+        elif not group and self.settings.private_route:
             # Classify once from the original text. A malformed or disabled staging
             # command must never fall through to the production API.
             staging = body.startswith("体验")
@@ -338,6 +375,12 @@ class AgentWechatTransport:
                     continue
             elif target not in self.settings.private_ids or target != event.sender_id:
                 continue
+            elif self.sessions and target in self.sessions.admins:
+                try:
+                    if not self.sessions.allow_pending(target, self.settings.private_route, event.text):
+                        continue
+                except sqlite3.Error:
+                    continue
             if -5 <= (datetime.now(UTC) - event.sent_at).total_seconds() <= 30:
                 allowed.append(event)
         return allowed
@@ -355,13 +398,17 @@ class AgentWechatTransport:
 
     def _reply_text(self, task: OutboxTask) -> str:
         route = self.settings.private_route
-        if task.target_type != "PRIVATE" or not route:
+        if task.target_type != "PRIVATE" or not route or isinstance(task, SessionNotice):
             return task.text
-        if route == "production":
+        switching = self.sessions and task.target_id in self.sessions.admins
+        if route == "production" and not switching:
             return "【正式】\n" + task.text
         # Keep the generated confirmation instructions safe to copy verbatim.
+        prefix = "体验" if route == "staging" else "正式"
         body = re.sub(r"(?m)^((?:放弃：)?)(确认|取消|操作) ([A-Fa-f0-9]{12})$",
-                      r"\1体验 \2 \3", task.text)
+                      rf"\1{prefix} \2 \3", task.text)
+        if switching:
+            return LABEL[route] + "\n" + body
         return "【体验】每条命令前加「体验 」，省略则发往正式环境。\n" + body
 
     def _key(self, task: OutboxTask) -> str:
@@ -393,6 +440,12 @@ class AgentWechatTransport:
                     and msg["body"] == self._reply_text(task)
                     and not msg.get("recall")
                 ):
+                    if (self.sessions and task.target_type == "PRIVATE" and self.settings.private_route
+                            and task.target_id in self.sessions.admins and not isinstance(task, SessionNotice)):
+                        try:
+                            self.sessions.remember_preview(self.settings.private_route, task)
+                        except sqlite3.Error:
+                            logging.getLogger(__name__).error("private_preview_storage_failed")
                     return SendResult(status=SendStatus.SENT, readback_message_id=server_id)
                 break
             if time.monotonic() >= deadline:

@@ -205,3 +205,14 @@ def test_admin_private_commands_and_readback_are_environment_specific(config, mo
             adapter.close()
     assert routed["production"] == ["帮助", "拍卖列表", "取消 ABCDEF123456", "转会 P1 T1 T2 50 原因：体验"]
     assert routed["staging"] == ["帮助", "赛程2", "暂停拍卖 A1", "确认 ABCDEF123456", "报分 M1 2:0"]
+
+
+def test_private_switching_requires_explicit_shared_admin_and_both_routes(config):
+    config["switching_admin_ids"] = ["admin"]
+    with pytest.raises(ValueError, match="INVALID_SWITCHING_ADMINS"):
+        shared.SharedConfig.model_validate(config).settings(ENV)
+    config["shared_admin_ids"] = ["admin"]
+    assert len(shared.SharedConfig.model_validate(config).settings(ENV)) == 2
+    config["production"]["enabled"] = False
+    with pytest.raises(ValueError, match="INVALID_SWITCHING_ADMINS"):
+        shared.SharedConfig.model_validate(config).settings(ENV)
