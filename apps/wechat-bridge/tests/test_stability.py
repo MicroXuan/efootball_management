@@ -128,3 +128,49 @@ def test_heartbeat_success_timestamp_is_canonical_utc(tmp_path):
     runtime.receive_upload_once()
     assert runtime.heartbeat_once()
     assert api.heartbeats[-1]['receiverHealth']['lastSuccessAt'].endswith('Z')
+
+
+@pytest.mark.parametrize("persistent", [False, True])
+def test_permission_error_releases_unused_handles_and_rechecks_once(monkeypatch, persistent):
+    released = []
+    monkeypatch.setattr("gc.collect", lambda: released.append(True))
+    monkeypatch.setattr("efm_wechat_bridge.wechatauto_receiver.time.monotonic", lambda: 100.0)
+
+    class DB:
+        calls = 0
+
+        def get_self_info(self):
+            self.calls += 1
+            if persistent or not released:
+                raise PermissionError("private path")
+            return {"username": "robot"}
+
+    db = DB()
+    receiver = WechatautoReceiver(database=db, enabled_group_ids=[], robot_user_id="robot")
+    health = receiver.health()
+    assert db.calls == 2 and released == [True]
+    assert health.ready == (not persistent)
+    if persistent:
+        assert health.error_type == "PermissionError"
+        assert not health.database_available
+        assert not receiver.health().ready
+        assert db.calls == 3 and released == [True]
+
+
+def test_group_heartbeat_skips_redundant_name_lookup():
+    names = []
+
+    class DB:
+        def get_groups(self):
+            return [
+                {"username": "a@chatroom", "name": "A", "members": [{"username": "robot"}]},
+                {"username": "b@chatroom", "members": [{"username": "robot"}]},
+            ]
+
+        def get_nickname(self, username):
+            names.append(username)
+            return "B"
+
+    receiver = WechatautoReceiver(database=DB(), enabled_group_ids=[], robot_user_id="robot")
+    assert [group.display_name for group in receiver.observed_groups()] == ["A", "B"]
+    assert names == ["b@chatroom"]

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import gc
+import json
 import platform
 import re
-import json
+import time
 from hashlib import sha256
 from collections.abc import Callable, Iterable, Mapping
 from datetime import UTC, datetime
@@ -54,6 +56,7 @@ class WechatautoReceiver:
         self._expected_wechat_version = expected_wechat_version
         self._version_provider = version_provider
         self._database_lock = RLock()
+        self._next_handle_cleanup = 0.0
         self._scanned_cursors: dict[str, int] = {}
         self._private_targets: dict[str, str] = {}
         self._observed_members: dict[tuple[str, str], ObservedMember] = {}
@@ -111,7 +114,18 @@ class WechatautoReceiver:
     def _health_unlocked(self) -> TransportHealth:
         try:
             getter = getattr(self._database, "get_self_info")
-            info = getter()
+            try:
+                info = getter()
+            except PermissionError:
+                # The pinned get_self_info() leaves SQLite connections in
+                # reference cycles. On Windows an unused handle can prevent
+                # replacing the snapshot. Retry only this read, once.
+                now = time.monotonic()
+                if now < self._next_handle_cleanup:
+                    raise
+                self._next_handle_cleanup = now + 5.0
+                gc.collect()
+                info = getter()
             if not info:
                 return self._unhealthy("WECHAT_NOT_LOGGED_IN")
             account_id = self._safe_string(info.get("username")) if isinstance(info, Mapping) else None
@@ -157,8 +171,8 @@ class WechatautoReceiver:
                     for key in ("nickname", "display_name", "name", "remark")
                     if (value := self._safe_string(session.get(key)))
                 ),
-                self._nickname(username),
-            )
+                None,
+            ) or self._nickname(username)
             groups[username] = ObservedGroup(
                 wechat_group_id=username,
                 display_name=display_name[:128],

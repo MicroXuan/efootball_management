@@ -89,6 +89,7 @@ class BridgeRuntime:
         self.enable_send = enable_send
         self.logger = logger or StructuredLogger()
         self._stop = threading.Event()
+        self._send_wakeup = threading.Event()
         self._send_blocked = threading.Event()
         self._doctor_passed_at: datetime | None = None
         self._confirmed_account_id: str | None = None
@@ -211,6 +212,7 @@ class BridgeRuntime:
             return False
 
     def receive_upload_once(self) -> int:
+        started = time.monotonic()
         try:
             health = self.transport.health()
         except Exception as error:
@@ -247,7 +249,9 @@ class BridgeRuntime:
             deliver = filter_pending(pending) if callable(filter_pending) else pending
             if len(deliver) != len(pending):
                 self.logger.emit("pending_expired_or_revoked", count=len(pending) - len(deliver))
+            upload_started = time.monotonic()
             results = self.api.upload_messages(deliver) if deliver else []
+            upload_ms = round((time.monotonic() - upload_started) * 1000)
             by_id = {
                 str(item.get("messageId")): item
                 for item in results
@@ -261,7 +265,13 @@ class BridgeRuntime:
             self.spool.ack_inbound([event.message_id for event in pending], watermark=watermark)
             self._persist_scan_cursors()
             self._receiver_succeeded()
-            self.logger.emit("inbound_uploaded", count=len(deliver))
+            self.logger.emit("inbound_uploaded", count=len(deliver),
+                             receive_ms=round((upload_started - started) * 1000), upload_ms=upload_ms)
+            # Routing finishes before the API returns. Wake the sole sender,
+            # retaining its normal gates and periodic poll for scheduled tasks.
+            if (self.settings.transport == "windows" and self.enable_send and self.settings.send_enabled
+                    and any(by_id[event.message_id]["status"] == "ACCEPTED" for event in deliver)):
+                self._send_wakeup.set()
             return len(deliver)
         except Exception as error:
             self._receiver_failed(self._error_code(error, "INBOUND_CYCLE_FAILED"), error)
@@ -279,7 +289,9 @@ class BridgeRuntime:
         if not health.ready or health.screen_locked or not health.sender_available or not health.wechat_account_id or health.wechat_account_id != self._confirmed_account_id:
             return 0
         try:
+            claim_started = time.monotonic()
             tasks = self.api.claim_outbox(limit=self.settings.outbox_claim_limit)
+            claim_ms = round((time.monotonic() - claim_started) * 1000)
         except Exception as error:
             self.logger.emit("outbox_claim_failed", code=self._error_code(error, "OUTBOX_CLAIM_FAILED"))
             return 0
@@ -314,6 +326,8 @@ class BridgeRuntime:
             try:
                 result = reconcile(task) if resume else self.transport.send(task)
                 self.logger.emit("send_result", task_id=str(task.id), status=result.status.value,
+                                 claim_ms=claim_ms, open_ms=result.open_ms, input_ms=result.input_ms,
+                                 readback_ms=result.readback_ms,
                                  code=result.error_code, duration_ms=round((time.monotonic() - send_started) * 1000))
             except Exception:
                 code = "WECHAT_SEND_EXCEPTION"
@@ -420,6 +434,7 @@ class BridgeRuntime:
 
     def request_stop(self) -> None:
         self._stop.set()
+        self._send_wakeup.set()
 
     def _supervise(self, name: str, operation: object, interval: float) -> None:
         while not self._stop.is_set():
@@ -428,9 +443,13 @@ class BridgeRuntime:
             except Exception as error:
                 self._send_blocked.set()
                 self.logger.emit("runtime_loop_crashed", loop=name, code=self._error_code(error, "LOOP_CRASHED"))
-                self._stop.set()
+                self.request_stop()
                 return
-            self._stop.wait(interval)
+            if name == "send":
+                self._send_wakeup.wait(interval)
+                self._send_wakeup.clear()
+            else:
+                self._stop.wait(interval)
 
     def _send_gate_open(self) -> bool:
         if not self.enable_send or not self.settings.send_enabled or self._send_blocked.is_set():

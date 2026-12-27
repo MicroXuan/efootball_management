@@ -91,25 +91,31 @@ class WechatGuiSender:
             return SendResult(status=SendStatus.FAILED, error_code="CONVERSATION_NOT_FOUND")
         if target.title != expected_title:
             return SendResult(status=SendStatus.FAILED, error_code="CONVERSATION_TITLE_MISMATCH")
-        if not self._driver.open_exact(target):
-            return SendResult(status=SendStatus.FAILED, error_code="CONVERSATION_OPEN_FAILED")
-        if self._driver.current_title() != expected_title:
-            return SendResult(status=SendStatus.FAILED, error_code="CONVERSATION_TITLE_MISMATCH")
+        open_started = time.monotonic()
+        opened = self._driver.open_exact(target)
+        verified = opened and self._driver.current_title() == expected_title
+        open_ms = round((time.monotonic() - open_started) * 1000)
+        if not verified:
+            code = "CONVERSATION_TITLE_MISMATCH" if opened else "CONVERSATION_OPEN_FAILED"
+            return SendResult(status=SendStatus.FAILED, error_code=code, open_ms=open_ms)
         if self._dry_run:
             return SendResult(status=SendStatus.FAILED, error_code="DRY_RUN_CONFIRMED")
 
         try:
             marker = self._driver.capture_readback_marker(task.target_id)
         except Exception:
-            return SendResult(status=SendStatus.FAILED, error_code="READBACK_MARKER_UNAVAILABLE")
+            return SendResult(status=SendStatus.FAILED, error_code="READBACK_MARKER_UNAVAILABLE", open_ms=open_ms)
         # The pinned UIA ValuePattern writes to the exact edit control without using
         # the system clipboard; its contents must not block or be changed by a send.
+        input_started = time.monotonic()
         if not self._driver.paste_text(task.text):
-            return SendResult(status=SendStatus.FAILED, error_code="WECHAT_INPUT_FAILED")
+            return SendResult(status=SendStatus.FAILED, error_code="WECHAT_INPUT_FAILED",
+                              open_ms=open_ms, input_ms=round((time.monotonic() - input_started) * 1000))
         try:
             self._driver.press_enter()
         except Exception:
             pass
+        readback_started = time.monotonic()
         try:
             readback_id = self._driver.read_back(
                 task.target_id,
@@ -119,9 +125,14 @@ class WechatGuiSender:
             )
         except Exception:
             readback_id = None
-        if readback_id:
-            return SendResult(status=SendStatus.SENT, readback_message_id=readback_id)
-        return SendResult(status=SendStatus.AMBIGUOUS, error_code="WECHAT_SEND_UNCONFIRMED")
+        return SendResult(
+            status=SendStatus.SENT if readback_id else SendStatus.AMBIGUOUS,
+            readback_message_id=readback_id or None,
+            error_code=None if readback_id else "WECHAT_SEND_UNCONFIRMED",
+            open_ms=open_ms,
+            input_ms=round((readback_started - input_started) * 1000),
+            readback_ms=round((time.monotonic() - readback_started) * 1000),
+        )
 
 
 class WechatautoGuiDriver:
@@ -133,10 +144,12 @@ class WechatautoGuiDriver:
         gui: object,
         database: object,
         sleep: Callable[[float], None] = time.sleep,
+        clean_chat_name: Callable[[str], str | None] = str.strip,
     ) -> None:
         self._gui = gui
         self._database = database
         self._sleep = sleep
+        self._clean_chat_name = clean_chat_name
         self._current: ConversationTarget | None = None
         self._prepared_input: tuple[tuple[int, ...], str] | None = None
 
@@ -147,13 +160,14 @@ class WechatautoGuiDriver:
         try:
             from wechatauto import WeChatDB  # type: ignore[import-not-found]
             from wechatauto.guia import WeChatGUI  # type: ignore[import-not-found]
+            from wechatauto.uia_driver import _clean_chat_name  # type: ignore[import-not-found]
         except (ImportError, OSError) as error:
             raise RuntimeError("WECHATAUTO_IMPORT_FAILED") from error
         try:
             silence_wechat_logging()
             gui = initialize_wechat_dependency(WeChatGUI)
             database = initialize_wechat_dependency(WeChatDB)
-            return cls(gui=gui, database=database)
+            return cls(gui=gui, database=database, clean_chat_name=_clean_chat_name)
         except Exception as error:
             raise RuntimeError("WECHAT_SENDER_INITIALIZATION_FAILED") from error
 
@@ -182,13 +196,17 @@ class WechatautoGuiDriver:
         self._current = None
         try:
             uia = getattr(self._gui, "_get_uia")()
-            opened = bool(uia and (uia.current_chat() == target.title or uia.open_chat(target.title))
-                          and uia.current_chat() == target.title)
+            if uia is None:
+                return False
+            if uia.current_chat() != target.title:
+                # The outbox already retries pre-input failures. Don't repeat
+                # the entire search inside a single UIA attempt as well.
+                if not uia.open_chat(target.title, retries=1) or uia.current_chat() != target.title:
+                    return False
         except Exception:
             return False
-        self._prepared_input = None
-        self._current = target if opened else None
-        return opened
+        self._current = target
+        return True
 
     def current_title(self) -> str | None:
         if self._current is None:
@@ -219,10 +237,12 @@ class WechatautoGuiDriver:
         if self._current is None:
             return None
         uia = getattr(self._gui, "_get_uia")()
-        if uia is None or uia.current_chat() != self._current.title:
+        if uia is None:
             return None
+        # The pinned current_chat() looks up _chat_input() itself. Verify
+        # the name on the very same fresh control whose identity we check.
         edit = uia._chat_input()
-        if edit is None:
+        if edit is None or self._clean_chat_name(edit.Name or "") != self._current.title:
             return None
         identity = tuple(edit.GetRuntimeId())
         if not identity:

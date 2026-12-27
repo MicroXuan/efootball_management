@@ -44,6 +44,10 @@ class SendResult(BaseModel):
     status: SendStatus
     readback_message_id: str | None = Field(default=None, min_length=1, max_length=256)
     error_code: str | None = Field(default=None, min_length=1, max_length=64)
+    # Local diagnostics only. These are never part of the server acknowledgement.
+    open_ms: int | None = Field(default=None, ge=0, exclude=True)
+    input_ms: int | None = Field(default=None, ge=0, exclude=True)
+    readback_ms: int | None = Field(default=None, ge=0, exclude=True)
 
     @model_validator(mode="after")
     def validate_result(self) -> "SendResult":

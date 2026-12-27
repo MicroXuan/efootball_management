@@ -395,3 +395,54 @@ def test_heartbeat_restores_private_reply_allowlist_after_restart(tmp_path: Path
     runtime, _, _, _ = make_runtime(tmp_path, transport=transport, api=PrivateApi())
     assert runtime.doctor().passed
     assert transport.private_contacts == ["wxid_admin"]
+
+
+def test_upload_wakes_windows_sender_during_idle_poll_and_shutdown(tmp_path):
+    first_claim = threading.Event()
+    acked = threading.Event()
+
+    class WakeApi(FakeApi):
+        def claim_outbox(self, *, limit):
+            tasks = super().claim_outbox(limit=limit)
+            first_claim.set()
+            return tasks
+
+        def upload_messages(self, events):
+            self.claimed = [outgoing()]
+            return super().upload_messages(events)
+
+        def ack_outbox(self, message_id, ack):
+            super().ack_outbox(message_id, ack)
+            acked.set()
+
+    runtime, transport, api, _ = make_runtime(tmp_path, api=WakeApi(), enable_send=True)
+    transport.inject_send_result(SendResult(status=SendStatus.SENT, readback_message_id="reply"))
+    assert runtime.doctor().passed
+    worker = threading.Thread(target=runtime._supervise, args=("send", runtime.send_once, 30), daemon=True)
+    worker.start()
+    try:
+        assert first_claim.wait(2)
+        transport.inject_inbound(inbound())
+        assert runtime.receive_upload_once() == 1
+        assert acked.wait(2)
+        assert api.claims == 2
+        assert len(transport.sent_tasks) == 1
+    finally:
+        runtime.request_stop()
+        worker.join(2)
+    assert not worker.is_alive()
+
+
+def test_only_accepted_messages_in_live_mode_wake_sender(tmp_path):
+    for status, enabled in [("IGNORED", True), ("DUPLICATE", True), ("ACCEPTED", False)]:
+        runtime, transport, api, _ = make_runtime(tmp_path / status, enable_send=enabled)
+        stream = io.StringIO()
+        runtime.logger = StructuredLogger(stream=stream)
+        api.upload_messages = lambda events: [{"messageId": events[0].message_id, "status": status}]
+        transport.inject_inbound(inbound())
+        assert runtime.receive_upload_once() == 1
+        assert not runtime._send_wakeup.is_set()
+        record = json.loads(stream.getvalue().splitlines()[-1])
+        assert record["event"] == "inbound_uploaded"
+        assert record["receive_ms"] >= 0 and record["upload_ms"] >= 0
+        assert inbound().text not in stream.getvalue()

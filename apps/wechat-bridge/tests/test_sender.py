@@ -164,6 +164,18 @@ def test_success_requires_exact_database_readback() -> None:
     assert result.status is SendStatus.SENT
     assert result.readback_message_id == "wechat-server-id"
     assert driver.enter_calls == 1
+    assert all(ms is not None and ms >= 0 for ms in (result.open_ms, result.input_ms, result.readback_ms))
+    assert "open_ms" not in result.model_dump()
+
+
+def test_failed_open_records_time_and_stops_before_input():
+    driver = Driver()
+    driver.open_exact = lambda target: False
+    result = sender(driver).send(task())
+    assert result.error_code == "CONVERSATION_OPEN_FAILED"
+    assert result.open_ms is not None
+    assert result.input_ms is None and result.readback_ms is None
+    assert driver.pasted == [] and driver.enter_calls == 0
 
 
 def test_direct_uia_send_does_not_read_or_replace_a_rich_clipboard() -> None:
@@ -233,7 +245,8 @@ def test_live_driver_uses_contact_database_and_strict_current_uia_title() -> Non
         def current_chat(self) -> str:
             return self.current
 
-        def open_chat(self, title: str) -> bool:
+        def open_chat(self, title: str, *, retries: int) -> bool:
+            assert retries == 1
             self.current = title
             return True
 
@@ -290,6 +303,7 @@ def test_live_driver_refuses_enter_without_verified_input() -> None:
 
 class ExactEdit:
     def __init__(self):
+        self.Name = 'CELL 联赛群'
         self.HasKeyboardFocus = False
         self.value = ''
     def GetRuntimeId(self):
@@ -300,10 +314,11 @@ class ExactEdit:
 class ExactUia:
     def __init__(self):
         self.edit = ExactEdit()
-        self.title = 'CELL 联赛群'
+        self.lookups = 0
     def current_chat(self):
-        return self.title
+        return self._chat_input().Name
     def _chat_input(self):
+        self.lookups += 1
         return self.edit
     def _set_text(self, edit, text):
         edit.value = text
@@ -323,17 +338,47 @@ def exact_driver():
 
 def test_exact_edit_is_used_for_input_and_one_enter():
     driver, uia, keys = exact_driver()
+    assert driver.open_exact(driver._current)
+    assert driver.current_title() == 'CELL 联赛群'
     assert driver.paste_text('帮助回复')
     assert uia.edit.value == '帮助回复'
     assert driver.press_enter()
     assert keys == [0x0D]
+    # Open, confirm, before/after focus, after input, immediately before Enter.
+    assert uia.lookups == 6
+
+
+def test_search_failure_cannot_reuse_a_previously_verified_target():
+    driver, uia, keys = exact_driver()
+    uia.edit.Name = '其他群'
+    attempts = []
+
+    def search(title, *, retries):
+        attempts.append(retries)
+        return False
+
+    uia.open_chat = search
+    assert not driver.open_exact(driver._current)
+    assert attempts == [1]
+    assert not driver.paste_text('帮助回复')
+    assert not driver.press_enter()
+    assert not keys
+
+
+def test_rejects_mismatched_edit_even_if_current_chat_reports_expected_title():
+    driver, uia, keys = exact_driver()
+    uia.current_chat = lambda: 'CELL 联赛群'
+    uia.edit.Name = '其他群'
+    assert not driver.paste_text('帮助回复')
+    assert not uia.edit.value and not keys
+
 
 @pytest.mark.parametrize('change', ['title', 'focus', 'text', 'control'])
 def test_live_driver_refuses_enter_if_target_changes_after_input(change):
     driver, uia, keys = exact_driver()
     assert driver.paste_text('帮助回复')
     if change == 'title':
-        uia.title = 'AI灵感群'
+        uia.edit.Name = 'AI灵感群'
     elif change == 'focus':
         uia.edit.HasKeyboardFocus = False
     elif change == 'text':
