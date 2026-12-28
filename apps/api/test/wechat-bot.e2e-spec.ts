@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from 'node:crypto';
 import type { INestApplication } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { config } from 'dotenv';
 import request from 'supertest';
 import { PasswordService } from '../src/admin-auth/password.service.js';
@@ -250,6 +251,69 @@ describe('WeChat bot foundation acceptance', () => {
     await bridgePost(url, { ...input, wechatAccountId: 'unexpected' }).expect(409);
     const current = await prisma.wechatBotDevice.findUniqueOrThrow({ where: { id: deviceId } });
     expect(current).toMatchObject({ status: 'ACTIVE', circuitStatus: 'CLOSED', wechatAccountId: input.wechatAccountId });
+  });
+
+  it('holds an idle signed claim and picks up a scheduled message and an expired lease exactly once', async () => {
+    const created = await request(app.getHttpServer()).post('/v1/admin/wechat-bot/devices')
+      .set(adminAuth()).send({ name: 'Agent 长轮询验收' }).expect(201);
+    deviceId = created.body.device.id;
+    devices.push(deviceId);
+    deviceToken = created.body.token;
+    const path = '/v1/wechat-bot/bridge/outbox/claim';
+    await bridgePost('/v1/wechat-bot/bridge/agent-wechat/heartbeat', {
+      wechatAccountId: `waiting-${runId}`, wechatVersion: 'agent-wechat/4.15.0', loginStatus: 'LOGGED_IN',
+      screenLocked: false, outboundQueueDepth: 0, observedGroups: []
+    }).expect(200);
+    const wait = () => bridgePost(path, { limit: 1 }).set('Prefer', 'wait=10').expect(200);
+    const start = Date.now();
+    expect((await wait()).body.messages).toEqual([]);
+    expect(Date.now() - start).toBeGreaterThanOrEqual(9_900);
+    expect(await prisma.wechatBridgeRequestReceipt.count({ where: { deviceId } })).toBe(2);
+
+    const scheduledAt = new Date(Date.now() + 600);
+    const row = await prisma.wechatOutboxMessage.create({ data: {
+      deviceId, businessKey: `scheduled-${runId}`, targetType: 'GROUP',
+      targetId: groupWechatIds.auction, text: '拍卖通知', scheduledAt
+    } });
+    const first = await wait();
+    expect(Date.now()).toBeGreaterThanOrEqual(scheduledAt.getTime());
+    expect(first.body.messages.map((item: { id: string }) => item.id)).toEqual([row.id]);
+    expect((await bridgePost(path, { limit: 1 }).expect(200)).body.messages).toEqual([]);
+    await prisma.wechatOutboxMessage.update({
+      where: { id: row.id }, data: { leaseExpiresAt: new Date(Date.now() - 1) }
+    });
+    expect((await wait()).body.messages[0].id).toBe(row.id);
+    expect((await bridgePost(path, { limit: 1 }).expect(200)).body.messages).toEqual([]);
+  });
+
+  it('waits for a scheduled notification on the deployed Windows client only in trial', async () => {
+    const created = await request(app.getHttpServer()).post('/v1/admin/wechat-bot/devices')
+      .set(adminAuth()).send({ name: 'Windows 长轮询验收' }).expect(201);
+    deviceId = created.body.device.id;
+    devices.push(deviceId);
+    deviceToken = created.body.token;
+    await bridgePost('/v1/wechat-bot/bridge/heartbeat', {
+      wechatAccountId: `windows-${runId}`, wechatVersion: '4.1.15.56', loginStatus: 'LOGGED_IN',
+      screenLocked: false, outboundQueueDepth: 0, observedGroups: []
+    }).expect(200);
+    const settings = app.get(ConfigService);
+    const original = settings.get('WECHAT_MINIPROGRAM_ENV_VERSION');
+    const claim = () => bridgePost('/v1/wechat-bot/bridge/outbox/claim', { limit: 20 }).timeout(3000).expect(200);
+    try {
+      settings.set('WECHAT_MINIPROGRAM_ENV_VERSION', 'release');
+      expect((await claim()).body.messages).toEqual([]);
+      settings.set('WECHAT_MINIPROGRAM_ENV_VERSION', 'trial');
+      const scheduledAt = new Date(Date.now() + 650);
+      const row = await prisma.wechatOutboxMessage.create({ data: {
+        deviceId, businessKey: `windows-${runId}`, targetType: 'GROUP',
+        targetId: groupWechatIds.auction, text: '比赛通知', scheduledAt
+      } });
+      const response = await claim();
+      expect(Date.now()).toBeGreaterThanOrEqual(scheduledAt.getTime());
+      expect(response.body.messages).toMatchObject([{ id: row.id }]);
+    } finally {
+      settings.set('WECHAT_MINIPROGRAM_ENV_VERSION', original);
+    }
   });
 
   it('isolates query-only, auction-only, and combined groups while deduplicating inbound batches', async () => {

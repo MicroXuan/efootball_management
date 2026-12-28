@@ -1,17 +1,18 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import type { ServerResponse } from 'node:http';
 import { ConflictException, Inject, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { CanActivate, ExecutionContext } from '@nestjs/common';
 import { compare } from 'bcryptjs';
 import { PrismaService } from '../database/prisma.service.js';
 
 const MAX_CLOCK_SKEW_MS = 5 * 60 * 1_000;
-const RECEIPT_RETENTION_MS = 24 * 60 * 60 * 1_000;
 
-export type BridgePrincipal = { deviceId: string };
+export type BridgePrincipal = { deviceId: string; tokenHash: string; wechatVersion: string | null };
 
 export type BridgeRequest = {
   method: string;
   originalUrl: string;
+  res?: ServerResponse;
   headers: Record<string, string | string[] | undefined>;
   bridgePrincipal?: BridgePrincipal;
 };
@@ -47,7 +48,7 @@ export class WechatBridgeAuthGuard implements CanActivate {
 
     const device = await this.prisma.wechatBotDevice.findUnique({
       where: { id: deviceId },
-      select: { id: true, tokenHash: true, status: true }
+      select: { id: true, tokenHash: true, status: true, wechatVersion: true }
     });
     if (!device || device.status !== 'ACTIVE' || !(await compare(token, device.tokenHash))) throw unauthorized();
 
@@ -74,10 +75,8 @@ export class WechatBridgeAuthGuard implements CanActivate {
       throw error;
     }
 
-    await this.prisma.wechatBridgeRequestReceipt.deleteMany({
-      where: { receivedAt: { lt: new Date(Date.now() - RECEIPT_RETENTION_MS) } }
-    });
-    request.bridgePrincipal = { deviceId: device.id };
+    // WechatRetentionService prunes expired nonces at startup and hourly.
+    request.bridgePrincipal = { deviceId: device.id, tokenHash: device.tokenHash, wechatVersion: device.wechatVersion };
     return true;
   }
 }

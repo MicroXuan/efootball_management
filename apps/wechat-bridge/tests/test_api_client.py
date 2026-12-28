@@ -9,7 +9,7 @@ import httpx
 import pytest
 
 from efm_wechat_bridge.api_client import BridgeApiError, EfmBridgeClient
-from efm_wechat_bridge.config import BridgeSettings
+from efm_wechat_bridge.config import AgentSettings, BridgeSettings
 from efm_wechat_bridge.models import InboundEvent, SendAck
 
 DEVICE_ID = UUID("11111111-1111-4111-8111-111111111111")
@@ -24,6 +24,52 @@ def settings(tmp_path: Path) -> BridgeSettings:
         "state_dir": tmp_path,
         "EFM_WECHAT_BRIDGE_TOKEN": TOKEN,
     })
+
+
+def agent_settings(tmp_path: Path) -> BridgeSettings:
+    return settings(tmp_path).model_copy(update={
+        "transport": "agent_wechat",
+        "agent_wechat": AgentSettings(account_id="pilot", own_username="robot", group_ids={"room@chatroom"}),
+    })
+
+
+def test_only_agent_claims_with_timeout_headroom_request_a_wait(tmp_path: Path) -> None:
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"messages": []})
+
+    agent = agent_settings(tmp_path)
+    for config in [agent, settings(tmp_path), agent.model_copy(update={"request_timeout_seconds": 10})]:
+        with EfmBridgeClient(config, transport=httpx.MockTransport(handler)) as client:
+            assert client.claim_outbox(limit=1) == []
+            client.heartbeat({})
+    assert [r.headers.get("prefer") for r in requests] == ["wait=10", None, None, None, None, None]
+    assert json.loads(requests[0].content) == {"limit": 1}
+
+
+@pytest.mark.parametrize("failure", ["timeout", "gateway"])
+def test_long_poll_retries_immediately_with_fresh_nonce_and_cools_down(tmp_path: Path, failure, monkeypatch) -> None:
+    requests = []
+    now = 0
+    monkeypatch.setattr("efm_wechat_bridge.api_client.time.monotonic", lambda: now)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if len(requests) == 1:
+            if failure == "timeout":
+                raise httpx.ReadTimeout("timeout")
+            return httpx.Response(504)
+        return httpx.Response(200, json={"messages": []})
+
+    with EfmBridgeClient(agent_settings(tmp_path), transport=httpx.MockTransport(handler), sleep=lambda _: None) as client:
+        assert client.claim_outbox(limit=1) == []
+        assert client.claim_outbox(limit=1) == []
+        now += 61
+        assert client.claim_outbox(limit=1) == []
+    assert [r.headers.get("prefer") for r in requests] == ["wait=10", None, None, "wait=10"]
+    assert len({r.headers["x-bridge-nonce"] for r in requests}) == 4
 
 
 def test_signs_every_request_with_exact_headers_and_unique_nonce(tmp_path: Path) -> None:

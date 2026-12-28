@@ -189,6 +189,53 @@ def test_send_claims_only_after_fresh_doctor_and_maps_all_results(tmp_path: Path
     assert spool.outbox_record(outgoing().id).status == "COMPLETED"  # type: ignore[union-attr]
 
 
+def test_agent_renews_held_empty_claim_without_skipping_legacy_or_post_send_delay(tmp_path, monkeypatch):
+    runtime, transport, api, _ = make_runtime(tmp_path, enable_send=True)
+    runtime.settings = runtime.settings.model_copy(update={"transport": "agent_wechat"})
+    assert runtime.doctor().passed
+    now = 0
+    monkeypatch.setattr("efm_wechat_bridge.runtime.time.monotonic", lambda: now)
+    assert runtime.send_once() == 0
+    assert not runtime._send_wakeup.is_set()
+    claim = api.claim_outbox
+
+    elapsed = 1
+
+    def delayed(*, limit):
+        nonlocal now
+        now += elapsed
+        return claim(limit=limit)
+
+    api.claim_outbox = delayed
+    assert runtime.send_once() == 0
+    assert not runtime._send_wakeup.is_set()
+    elapsed = 10
+    assert runtime.send_once() == 0
+    assert runtime._send_wakeup.is_set()
+    runtime._send_wakeup.clear()
+    api.claimed = [outgoing()]
+    transport.inject_send_result(SendResult(status=SendStatus.SENT, readback_message_id="reply"))
+    assert runtime.send_once() == 1
+    assert not runtime._send_wakeup.is_set()
+    assert len(transport.sent_tasks) == len(api.acks) == 1
+
+
+def test_agent_does_not_send_after_heartbeat_loss_during_claim(tmp_path):
+    runtime, transport, api, spool = make_runtime(tmp_path, enable_send=True)
+    runtime.settings = runtime.settings.model_copy(update={"transport": "agent_wechat"})
+    assert runtime.doctor().passed
+
+    def lose_heartbeat(*, limit):
+        api.heartbeat_error = BridgeApiError("BRIDGE_UNAUTHORIZED", terminal=True)
+        assert not runtime.heartbeat_once()
+        return [outgoing()]
+
+    api.claim_outbox = lose_heartbeat
+    assert runtime.send_once() == 0
+    assert not transport.sent_tasks and not api.acks
+    assert spool.outbox_record(outgoing().id) is None
+
+
 def test_ambiguous_send_is_acknowledged_once_and_stops_later_sends(tmp_path: Path) -> None:
     api = FakeApi()
     second = outgoing().model_copy(update={"id": UUID("33333333-3333-4333-8333-333333333333")})

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
-import { BadRequestException, Inject, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { BadRequestException, Inject, Injectable, NotFoundException, type OnModuleDestroy, Optional } from '@nestjs/common';
 import { ModuleRef } from '@nestjs/core';
 import type { WechatConversationType, WechatOutboxAck, WechatOutboxClaimResponse } from '@efm/contracts';
 import { PrismaService } from '../database/prisma.service.js';
@@ -18,7 +19,10 @@ export type EnqueueWechatMessageInput = {
 };
 
 @Injectable()
-export class WechatOutboxService {
+export class WechatOutboxService implements OnModuleDestroy {
+  private readonly waiters = new Map<string, AbortController>();
+  private stopping = false;
+
   constructor(
     @Inject(PrismaService) private readonly prisma: PrismaService,
     @Inject(WECHAT_BOT_CONFIG) private readonly config: WechatBotRuntimeConfig,
@@ -27,7 +31,7 @@ export class WechatOutboxService {
 
   async enqueue(input: EnqueueWechatMessageInput) {
     try {
-      return await this.prisma.wechatOutboxMessage.create({
+      const message = await this.prisma.wechatOutboxMessage.create({
         data: {
           deviceId: input.deviceId,
           targetType: input.targetType,
@@ -38,18 +42,65 @@ export class WechatOutboxService {
           scheduledAt: input.scheduledAt ?? new Date()
         }
       });
+      if (message.scheduledAt <= new Date()) this.waiters.get(input.deviceId)?.abort();
+      return message;
     } catch (error) {
       if (!(typeof error === 'object' && error !== null && 'code' in error && error.code === 'P2002')) throw error;
       return this.prisma.wechatOutboxMessage.findUniqueOrThrow({ where: { businessKey: input.businessKey } });
     }
   }
 
-  async claim(deviceId: string, limit: number): Promise<WechatOutboxClaimResponse> {
+  onModuleDestroy() {
+    this.stopping = true;
+    for (const waiter of this.waiters.values()) waiter.abort();
+    this.waiters.clear();
+  }
+
+  async waitAndClaim(deviceId: string, limit: number, tokenHash: string, disconnected: AbortSignal): Promise<WechatOutboxClaimResponse> {
+    if (this.stopping || disconnected.aborted) return { messages: [] };
+    const deadline = Date.now() + 10_000;
+    // Supersede a disconnected proxy's pending request on reconnect.
+    this.waiters.get(deviceId)?.abort();
+    const wake = new AbortController();
+    this.waiters.set(deviceId, wake);
+    const signal = AbortSignal.any([wake.signal, disconnected]);
+    const cancelled = () => disconnected.aborted || this.waiters.get(deviceId) !== wake;
+    try {
+      while (!cancelled()) {
+        // Other replicas, transactional auction writes, scheduled retries and expired
+        // leases have no local wake-up. Never hold a connection while sleeping.
+        const now = new Date();
+        const ready = wake.signal.aborted || await this.prisma.wechatOutboxMessage.findFirst({
+          where: { deviceId, OR: [
+            { status: 'PENDING', scheduledAt: { lte: now } },
+            { status: 'LEASED', leaseExpiresAt: { lte: now } }
+          ] },
+          select: { id: true }
+        });
+        if (cancelled()) break;
+        if (ready) return await this.claim(deviceId, limit, { tokenHash, cancelled });
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) break;
+        try {
+          await sleep(Math.min(400, remaining), undefined, { signal });
+        } catch (error) {
+          if (!signal.aborted) throw error;
+        }
+      }
+      return { messages: [] };
+    } finally {
+      if (this.waiters.get(deviceId) === wake) this.waiters.delete(deviceId);
+    }
+  }
+
+  async claim(deviceId: string, limit: number, wait?: { tokenHash: string; cancelled: () => boolean }): Promise<WechatOutboxClaimResponse> {
     const device = await this.prisma.wechatBotDevice.findUnique({
       where: { id: deviceId },
-      select: { status: true, circuitStatus: true }
+      select: { status: true, circuitStatus: true, tokenHash: true, screenLocked: true, loginStatus: true }
     });
     if (!device || device.status !== 'ACTIVE' || device.circuitStatus === 'OPEN') return { messages: [] };
+    if (wait && (wait.cancelled() || device.tokenHash !== wait.tokenHash
+      || device.screenLocked || device.loginStatus !== 'LOGGED_IN')) return { messages: [] };
 
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + this.config.outboxLeaseMs);

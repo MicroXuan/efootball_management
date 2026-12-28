@@ -15,6 +15,7 @@ from typing import IO, Any, Protocol
 
 from pydantic import BaseModel, ConfigDict
 
+from .api_client import CLAIM_WAIT_SECONDS
 from .config import BridgeSettings
 from .models import InboundEvent, OutboxTask, SendAck
 from .spool import BridgeSpool
@@ -295,6 +296,14 @@ class BridgeRuntime:
         except Exception as error:
             self.logger.emit("outbox_claim_failed", code=self._error_code(error, "OUTBOX_CLAIM_FAILED"))
             return 0
+
+        if self.settings.transport == "agent_wechat":
+            # An idle wait already covers the poll interval. Keep the usual pacing
+            # after a send, a failed claim or an immediate empty legacy response.
+            if not tasks and claim_ms >= CLAIM_WAIT_SECONDS * 1000:
+                self._send_wakeup.set()
+            if self._stop.is_set() or not self._send_gate_open() or health.wechat_account_id != self._confirmed_account_id:
+                return 0
 
         processed = 0
         for task in tasks:

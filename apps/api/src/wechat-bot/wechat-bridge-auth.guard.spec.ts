@@ -48,6 +48,7 @@ describe('WechatBridgeAuthGuard', () => {
         findUnique: jest.fn(async ({ where }: any) => where.id === deviceId ? {
           id: deviceId,
           tokenHash,
+          wechatVersion: '4.1.15.56',
           status: 'ACTIVE'
         } : null)
       },
@@ -116,9 +117,7 @@ describe('WechatBridgeAuthGuard', () => {
       headers: signedHeaders(token, deviceId, path, timestamp)
     };
     await expect(guard.canActivate(contextFor(request))).resolves.toBe(true);
-    expect(request.bridgePrincipal).toEqual({ deviceId });
-    expect(prisma.wechatBridgeRequestReceipt.deleteMany).toHaveBeenCalledWith({
-      where: { receivedAt: { lt: expect.any(Date) } }
-    });
+    expect(request.bridgePrincipal).toEqual({ deviceId, tokenHash, wechatVersion: '4.1.15.56' });
+    expect(prisma.wechatBridgeRequestReceipt.deleteMany).not.toHaveBeenCalled();
   });
 });

@@ -16,6 +16,7 @@ from .config import BridgeSettings
 from .models import InboundEvent, ObservedMember, OutboxTask, SendAck
 
 MAX_ATTEMPTS = 3
+CLAIM_WAIT_SECONDS = 10
 
 
 class BridgeApiError(RuntimeError):
@@ -44,6 +45,7 @@ class EfmBridgeClient:
         self._nonce_factory = nonce_factory or (lambda: str(uuid4()))
         self._sleep = sleep or time.sleep
         self._jitter = jitter or random
+        self._wait_disabled_until = 0.0
         self._client = httpx.Client(
             base_url=str(settings.api_url).rstrip("/"),
             timeout=httpx.Timeout(settings.request_timeout_seconds),
@@ -100,7 +102,12 @@ class EfmBridgeClient:
     def claim_outbox(self, *, limit: int) -> list[OutboxTask]:
         if not 1 <= limit <= 50:
             raise ValueError("limit must be between 1 and 50")
-        response = self._post("/v1/wechat-bot/bridge/outbox/claim", {"limit": limit})
+        wait = (
+            self._settings.transport == "agent_wechat"
+            and self._settings.request_timeout_seconds >= CLAIM_WAIT_SECONDS + 3
+            and time.monotonic() >= self._wait_disabled_until
+        )
+        response = self._post("/v1/wechat-bot/bridge/outbox/claim", {"limit": limit}, wait=wait)
         messages = response.get("messages")
         if not isinstance(messages, list):
             raise BridgeApiError("BRIDGE_API_INVALID_RESPONSE", terminal=False)
@@ -118,20 +125,19 @@ class EfmBridgeClient:
             payload["errorMessage"] = ack.error_message
         self._post(f"/v1/wechat-bot/bridge/outbox/{message_id}/ack", payload)
 
-    def _post(self, path: str, payload: Mapping[str, object]) -> dict[str, Any]:
+    def _post(self, path: str, payload: Mapping[str, object], *, wait: bool = False) -> dict[str, Any]:
         last_code = "BRIDGE_API_UNAVAILABLE"
         for attempt in range(MAX_ATTEMPTS):
             headers = self._signed_headers(path)
+            if wait and attempt == 0:
+                # Older APIs ignore Prefer. Retries always use a new nonce and an immediate claim.
+                headers["Prefer"] = f"wait={CLAIM_WAIT_SECONDS}"
             try:
                 response = self._client.post(path, headers=headers, json=dict(payload))
-            except httpx.TimeoutException as error:
-                last_code = "BRIDGE_API_TIMEOUT"
-                if attempt + 1 == MAX_ATTEMPTS:
-                    raise BridgeApiError(last_code, terminal=False) from error
-                self._backoff(attempt)
-                continue
             except httpx.RequestError as error:
-                last_code = "BRIDGE_API_UNAVAILABLE"
+                if wait:
+                    self._wait_disabled_until = time.monotonic() + 60
+                last_code = "BRIDGE_API_TIMEOUT" if isinstance(error, httpx.TimeoutException) else "BRIDGE_API_UNAVAILABLE"
                 if attempt + 1 == MAX_ATTEMPTS:
                     raise BridgeApiError(last_code, terminal=False) from error
                 self._backoff(attempt)
@@ -147,6 +153,8 @@ class EfmBridgeClient:
                 return parsed
 
             code = self._safe_error_code(response)
+            if wait and response.status_code >= 500:
+                self._wait_disabled_until = time.monotonic() + 60
             if response.status_code in {401, 403}:
                 raise BridgeApiError(code, terminal=True)
             retriable = (

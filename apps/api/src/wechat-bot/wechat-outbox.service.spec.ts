@@ -104,13 +104,14 @@ describe('WechatBridgeService', () => {
 describe('WechatOutboxService', () => {
   function createHarness(overrides: Record<string, unknown> = {}) {
     const messages = new Map<string, any>();
-    const device = { id: 'device-1', status: 'ACTIVE', circuitStatus: 'CLOSED' };
+    const device = { id: 'device-1', status: 'ACTIVE', circuitStatus: 'CLOSED', tokenHash: 'current', loginStatus: 'LOGGED_IN' };
     const prisma: any = {
       wechatBotDevice: {
         findUnique: jest.fn(async () => device),
         update: jest.fn(async ({ data }: any) => Object.assign(device, data))
       },
       wechatOutboxMessage: {
+        findFirst: jest.fn(async () => null),
         findUnique: jest.fn(async ({ where }: any) => {
           if (where.businessKey) return [...messages.values()].find((message) => message.businessKey === where.businessKey) ?? null;
           return messages.get(where.id) ?? null;
@@ -160,6 +161,41 @@ describe('WechatOutboxService', () => {
     text: '赛程如下',
     priority: 100
   };
+
+  it('wakes a waiting claim on local enqueue without another database probe', async () => {
+    const { service, prisma } = createHarness();
+    const pending = service.waitAndClaim(input.deviceId, 1, 'current', new AbortController().signal);
+    await service.enqueue(input);
+    await expect(pending).resolves.toMatchObject({ messages: [{ text: input.text }] });
+    expect(prisma.wechatOutboxMessage.findFirst).toHaveBeenCalledTimes(1);
+    expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+  });
+
+  it('rechecks authorization before leasing a message after a wait', async () => {
+    for (const change of [{ tokenHash: 'rotated' }, { status: 'DISABLED' }, { circuitStatus: 'OPEN' },
+      { screenLocked: true }, { loginStatus: 'LOGGED_OUT' }]) {
+      const { service, device, prisma } = createHarness();
+      const pending = service.waitAndClaim(input.deviceId, 1, 'current', new AbortController().signal);
+      Object.assign(device, change);
+      await service.enqueue(input);
+      await expect(pending).resolves.toEqual({ messages: [] });
+      expect(prisma.$transaction).not.toHaveBeenCalled();
+    }
+  });
+
+  it('releases idle waits on reconnect, disconnect and shutdown without a lease transaction', async () => {
+    const { service, prisma } = createHarness();
+    const client = new AbortController();
+    const first = service.waitAndClaim(input.deviceId, 1, 'current', client.signal);
+    const second = service.waitAndClaim(input.deviceId, 1, 'current', client.signal);
+    await expect(first).resolves.toEqual({ messages: [] });
+    client.abort();
+    await expect(second).resolves.toEqual({ messages: [] });
+    const third = service.waitAndClaim(input.deviceId, 1, 'current', new AbortController().signal);
+    service.onModuleDestroy();
+    await expect(third).resolves.toEqual({ messages: [] });
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+  });
 
   it('returns the original row for a duplicate business key', async () => {
     const { service } = createHarness();
